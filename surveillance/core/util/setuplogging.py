@@ -1,39 +1,41 @@
-import logging, logging.config
-import yaml
+import logging
+import logging.config
 import os
-import errno
+import yaml
 
-def setup_logging(logfilepath = None,loggername=None):
-    #Create default logs directory
-    try:
-        os.makedirs("logs")
-    except OSError as exception:
-        if exception.errno != errno.EEXIST:
-            raise
+try:
+    from .config import resolve_config_path, resolve_logs_dir
+except ImportError:
+    from config import resolve_config_path, resolve_logs_dir
 
-    with open("../etc/logging.yml", 'r') as ymlfile:
+
+def setup_logging(logfilepath=None, loggername=None):
+    logs_dir = resolve_logs_dir()
+    os.makedirs(logs_dir, exist_ok=True)
+
+    logging_cfg_path = resolve_config_path("logging.yml")
+    with open(logging_cfg_path, "r", encoding="utf-8") as ymlfile:
         logcfg = yaml.safe_load(ymlfile)
 
-    #Override some contents of config yaml file if needed
     if logfilepath is not None:
-        #Override default filename from logging config file
-        logcfg['handlers']['h_rotfile']['filename']= logfilepath
-        #Else just use the logfilepath from the logging dictionary/config
+        resolved_log_path = logfilepath
+        if not os.path.isabs(resolved_log_path):
+            resolved_log_path = os.path.join(logs_dir, os.path.basename(resolved_log_path))
+        logcfg["handlers"]["h_rotfile"]["filename"] = resolved_log_path
+    else:
+        default_filename = logcfg["handlers"]["h_rotfile"].get("filename", "main.log")
+        if not os.path.isabs(default_filename):
+            logcfg["handlers"]["h_rotfile"]["filename"] = os.path.join(
+                logs_dir, os.path.basename(default_filename)
+            )
+
+    target_dir = os.path.dirname(os.path.abspath(logcfg["handlers"]["h_rotfile"]["filename"]))
+    os.makedirs(target_dir, exist_ok=True)
 
     logging.config.dictConfig(logcfg)
 
-
     if loggername is None:
-        loggername="l_default"
+        loggername = "l_default"
 
     return logging.getLogger(loggername)
-
-
-
-
-
-
-
-
-
 

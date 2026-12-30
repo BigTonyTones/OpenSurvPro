@@ -41,7 +41,8 @@ autologin-user-timeout=0' > /etc/lightdm/lightdm.conf
 }
 
 set_default_options_mpv() {
-  #mpv logging may really fill your disk fast, as a precaution only log fatal errors by default
+  # mpv logging may really fill your disk fast; only log fatal errors by default
+  mkdir -p /home/opensurv/.config/mpv
   echo 'msg-level=all=fatal' > /home/opensurv/.config/mpv/mpv.conf
 }
 
@@ -59,12 +60,14 @@ cat << 'EOF'
   ------------------------------------------------------------
 EOF
 
-BASEPATH="$(cd $(dirname "${BASH_SOURCE[0]}");pwd)"
-fullversion_for_installer="Tonys OpenSurv Pro v2.7.5"
+BASEPATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VERSION_NUM="$(cat "$BASEPATH/version.txt" 2>/dev/null | tr -d '[:space:]')"
+VERSION_NUM="${VERSION_NUM:-3.0.0}"
+fullversion_for_installer="Tonys OpenSurv Pro v${VERSION_NUM}"
 AUTO_INSTALL=false
 KILL_SERVER=true
 for arg in "$@"; do
-    if [ "$arg" == "--auto" ]; then AUTO_INSTALL=true; fi
+    if [ "$arg" == "--auto" ] || [ "$arg" == "--update" ]; then AUTO_INSTALL=true; fi
     if [ "$arg" == "--no-kill-server" ]; then KILL_SERVER=false; fi
 done
 
@@ -72,7 +75,7 @@ if [ "$AUTO_INSTALL" = false ]; then
     echo "Use this installer on your own risk. Make sure this host does not contain important data and is replacable"
     echo "This installer will configure to boot directly into Opensurv"
     echo
-    echo -n "The following version will be installed:"
+    echo -n "The following version will be installed: "
     show_version
     echo
     echo "Do you want to continue press <Enter>, <Ctrl-C> to cancel"
@@ -84,16 +87,16 @@ echo "Step 1/7: Preparing system and stopping services..."
 systemctl stop lightdm > /dev/null 2>&1
 
 if [ "$KILL_SERVER" = true ]; then
-    pkill -f surveillance.py 2>/dev/null
+    pkill -f surveillance.py 2>/dev/null || true
 fi
 
 # --- Step 2: Dependencies ---
 echo "Step 2/7: Checking and installing dependencies..."
-REQUIRED_PKGS="xdotool mpv ffmpeg wmctrl unclutter xfce4 python3-pygame python3-xlib python3-pip python3-psutil python3-flask python3-flask-cors python3-requests python3-yaml python3-pil"
+REQUIRED_PKGS="lightdm rsync git xdotool mpv ffmpeg wmctrl unclutter xfce4 x11-xserver-utils python3-pygame python3-xlib python3-pip python3-psutil python3-flask python3-flask-cors python3-requests python3-yaml python3-pil"
 MISSING_PKGS=""
 
 for pkg in $REQUIRED_PKGS; do
-    if ! dpkg -s $pkg >/dev/null 2>&1; then
+    if ! dpkg -s "$pkg" >/dev/null 2>&1; then
         MISSING_PKGS="$MISSING_PKGS $pkg"
     fi
 done
@@ -117,6 +120,7 @@ id -u opensurv > /dev/null 2>&1 || useradd -m opensurv -s /bin/bash
 echo "opensurv ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/opensurv
 chmod 0440 /etc/sudoers.d/opensurv
 configure_lightdm > /dev/null 2>&1
+set_default_options_mpv > /dev/null 2>&1
 
 # --- Step 4: Filesystem Initialization ---
 echo "Step 4/7: Initializing filesystem and performing backups..."
@@ -126,7 +130,7 @@ echo "$BASEPATH" > "$DESTPATH/lib/.repo_path"
 
 SOURCEDIR="$BASEPATH/surveillance"
 CONFDIR="etc"
-BACKUPCONFDIR=/tmp/backup_opensurv_config_$(date +%Y%m%d_%s)
+BACKUPCONFDIR="/tmp/backup_opensurv_config_$(date +%Y%m%d_%s)"
 
 if [ -d "$DESTPATH/${CONFDIR}" ];then
    cp -arv "$DESTPATH/${CONFDIR}" "${BACKUPCONFDIR}" > /dev/null 2>&1
@@ -138,11 +142,12 @@ rsync -av "$SOURCEDIR/images/" "$DESTPATH/lib/images/" > /dev/null 2>&1
 rsync -av --ignore-existing "$SOURCEDIR/etc/" "$DESTPATH/etc/" > /dev/null 2>&1
 rsync -av "$SOURCEDIR/core" "$DESTPATH/lib/" > /dev/null 2>&1
 rsync -av "$SOURCEDIR/web" "$DESTPATH/lib/" > /dev/null 2>&1
+rsync -av "$SOURCEDIR/demo" "$DESTPATH/lib/" > /dev/null 2>&1
 rsync -av "$SOURCEDIR/surveillance.py" "$DESTPATH/lib/" > /dev/null 2>&1
 rsync -av "$BASEPATH/version.txt" "$DESTPATH/lib/" > /dev/null 2>&1
-rsync -av opensurv "$DESTPATH/bin/" > /dev/null 2>&1
-rsync -av opensurv.desktop "/usr/share/xsessions/" > /dev/null 2>&1
-chmod +x "$DESTPATH/bin/opensurv" > /dev/null 2>&1
+rsync -av "$BASEPATH/opensurv" "$DESTPATH/bin/" > /dev/null 2>&1
+rsync -av "$BASEPATH/opensurv.desktop" "/usr/share/xsessions/" > /dev/null 2>&1
+chmod +x "$DESTPATH/bin/opensurv" "$DESTPATH/lib/surveillance.py" "$DESTPATH/lib/core/util/image_viewer.py" > /dev/null 2>&1
 
 # --- Step 6: GUI Editor ---
 echo "Step 6/7: Installing/Updating Tonys OpenSurv Gui Editor..."
@@ -152,35 +157,38 @@ git config --global --add safe.directory "$GUI_DEST"
 if [ ! -d "$GUI_DEST" ]; then
     git clone https://github.com/BigTonyTones/Tonys-OpenSurv-Gui-Editor.git "$GUI_DEST" > /dev/null 2>&1
 else
-    cd "$GUI_DEST" && git pull > /dev/null 2>&1
+    (cd "$GUI_DEST" && git fetch origin main && git reset --hard origin/main) > /dev/null 2>&1
 fi
 
-echo "  - Installing GUI Editor requirements..."
-pip3 install --upgrade --break-system-packages -r "$GUI_DEST/requirements.txt" > /dev/null 2>&1
+if [ -f "$GUI_DEST/requirements.txt" ]; then
+    echo "  - Installing GUI Editor requirements..."
+    pip3 install --upgrade --break-system-packages -r "$GUI_DEST/requirements.txt" > /dev/null 2>&1
+fi
 
 # --- Step 7: Finalizing ---
 echo "Step 7/7: Finalizing permissions and starting services..."
-chown -Rc opensurv:opensurv /home/opensurv > /dev/null 2>&1
-
 if [ ! -L /etc/opensurv ]; then
   ln -fsv "$DESTPATH/$CONFDIR" /etc/opensurv > /dev/null 2>&1
 fi
 
+systemctl set-default graphical.target > /dev/null 2>&1
+systemctl enable lightdm > /dev/null 2>&1
+systemctl daemon-reload
+
 if [ ! -f /home/opensurv/firstinstall_DONE ];then
   apt remove gdm3 -y > /dev/null 2>&1
   touch /home/opensurv/firstinstall_DONE
+  chown -Rc opensurv:opensurv /home/opensurv > /dev/null 2>&1
   echo "First installation complete. System reboot required."
   if [ "$AUTO_INSTALL" = false ]; then
       echo "Press <Enter> to reboot..."
       read
   fi
   reboot
+  exit 0
 fi
 
-systemctl set-default graphical.target > /dev/null 2>&1
-systemctl enable lightdm > /dev/null 2>&1
-systemctl daemon-reload
-systemctl restart lightdm
+chown -Rc opensurv:opensurv /home/opensurv > /dev/null 2>&1
 
 # Get IP Address for the summary
 IP_ADDR=$(hostname -I | awk '{print $1}')
@@ -197,4 +205,6 @@ if [ "$AUTO_INSTALL" = true ]; then
   echo "Update complete. Rebooting in 5 seconds..."
   sleep 5
   reboot
+else
+  systemctl restart lightdm
 fi

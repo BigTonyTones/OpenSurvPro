@@ -1,16 +1,31 @@
 #!/bin/bash
-# Redirect stderr (2) to the main log file
-exec 2> >(while read -r line; do echo "$(date '+%Y/%m/%d %H:%M:%S') - DAEMON: $line"; done >> /home/opensurv/logs/main.log)
-##This script is called by lightm to start opensurv
+mkdir -p /home/opensurv/logs
+# Write daemon stderr to a dedicated per-boot log so it does not fight with Python's RotatingFileHandler on main.log
+: > /home/opensurv/logs/daemon.log
+exec 2> >(while read -r line; do echo "$(date '+%Y/%m/%d %H:%M:%S') - DAEMON: $line"; done >> /home/opensurv/logs/daemon.log)
+
+# This script is called by LightDM to start OpenSurv
 export DISPLAY=:0
-#Hide mouse cursor
-/usr/bin/unclutter -idle 2 -root &
-# Start the XFCE window manager
+
+# Prevent screen blanking / DPMS sleep on 24/7 surveillance displays
+xset s off -dpms s noblank 2>/dev/null || true
+
+# Hide mouse cursor (double-forked so exec'd surveillance.py does not inherit a zombie)
+(/usr/bin/unclutter -idle 2 -root &)
+
+# Start the XFCE window manager and wait until it is ready for wmctrl
 xfwm4 &
+for _ in $(seq 1 25); do
+    if wmctrl -m >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.2
+done
 
-# Start Tonys OpenSurv Gui Editor
-cd /home/opensurv/lib/Tonys-OpenSurv-Gui-Editor
-sudo python3 server.py > /home/opensurv/logs/gui_editor.log 2>&1 &
+# Start Tonys OpenSurv GUI Editor if installed (double-forked so exec'd surveillance.py does not inherit a zombie)
+if [ -f /home/opensurv/lib/Tonys-OpenSurv-Gui-Editor/server.py ]; then
+    ((cd /home/opensurv/lib/Tonys-OpenSurv-Gui-Editor && sudo python3 server.py > /home/opensurv/logs/gui_editor.log 2>&1) &)
+fi
 
-#Xlib.display in surveillance.py requires DISPLAY var
-cd /home/opensurv/lib; python3 surveillance.py
+# Launch surveillance.py directly so SIGTERM propagates cleanly
+cd /home/opensurv/lib && exec python3 surveillance.py
