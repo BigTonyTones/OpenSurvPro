@@ -4,6 +4,8 @@
 
 A lightweight RTSP/HTTP camera display station for Linux, forked from [OpenSurv](https://github.com/OpenSurv/OpenSurv). It turns any Linux machine hooked up to a monitor or TV into a dedicated 24/7 camera wall with a web dashboard and drag-and-drop layout editor.
 
+![Tonys OpenSurv Pro - Web Dashboard](assets/dashboard-preview.png)
+
 ![Tonys OpenSurv Manager - Camera Streams](assets/manager-streams.jpg)
 
 ![Tonys OpenSurv Manager - Drag-and-Drop Layout Editor](assets/manager-layout-editor.jpg)
