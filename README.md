@@ -22,7 +22,7 @@ Once installed, open:
 
 - **Web Dashboard (`:5000`)**: Live camera status, screen switching, pause/resume rotation, service restart, host reboot, live logs, and one-click GitHub updates for both OpenSurv Pro and the GUI Editor.
 - **GUI Layout Editor (`:6453`)**: Built-in [Tonys OpenSurv Manager](https://github.com/BigTonyTones/Tonys-OpenSurv-Gui-Editor) for building and editing camera grids visually without hand-editing YAML.
-- **Pi 4 Tuned Playback**: Uses `mpv` with `x11egl` and bilinear scaling (~5% CPU per camera on a Pi 4) instead of heavy Vulkan shaders, with low-latency untimed video and bounded audio sync.
+- **Low-CPU Playback**: Automatically picks tuned `mpv` decoding and video output flags for your hardware (`--hwdec=auto-safe` on desktop/server Linux, `x11egl` + bilinear scaling on Raspberry Pi), with low-latency untimed video and bounded audio sync.
 - **Reliable Reconnects**: Handles Blue Iris 60s RTSP rollovers in place, uses `RTSP DESCRIBE` + 3-strike hysteresis so brief UniFi Protect/NVR hiccups don't blank healthy feeds, and leaves working cameras untouched if another camera drops.
 - **Multi-Screen & Multi-Monitor**: Auto-detects connected displays, rotates between camera screens on a timer, supports `90°` portrait layouts, and shows an HDMI status screen with the device IP when cameras are connecting or unreachable.
 
