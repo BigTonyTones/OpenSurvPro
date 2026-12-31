@@ -54,14 +54,25 @@ shutdown_event = threading.Event()
 _http_server = None
 _sysinfo_lock = threading.Lock()
 _gui_update_lock = threading.Lock()
+_sys_pkg_lock = threading.Lock()
 _sysinfo_cache = {"ts": 0.0, "data": {}}
 _last_cpu_times_sample = None
 _last_cpu_percent = 0.0
 _gui_info_cache = None
 _static_sysinfo = None
+_sys_update_state = {
+    "running": False,
+    "done": False,
+    "success": None,
+    "message": "",
+    "output": "",
+    "packages": [],
+}
+_VALID_APT_PKG_RE = re.compile(r"^[a-z0-9][a-z0-9+.\-]+(?::[a-z0-9]+)?$")
 
+OPENSURV_GITHUB_REPO = "BigTonyTones/OpenSurvPro"
+GUI_EDITOR_GITHUB_REPO = "BigTonyTones/Tonys-OpenSurv-Gui-Editor"
 GUI_EDITOR_REPO_URL = "https://github.com/BigTonyTones/Tonys-OpenSurv-Gui-Editor.git"
-GUI_EDITOR_RAW_SERVER_URL = "https://raw.githubusercontent.com/BigTonyTones/Tonys-OpenSurv-Gui-Editor/main/server.py"
 GUI_EDITOR_DIR = os.path.join(BASE_DIR, "Tonys-OpenSurv-Gui-Editor")
 
 
@@ -163,6 +174,52 @@ def get_monitors():
     }]
 
 
+def _get_network_interfaces():
+    """Return non-loopback IPv4 network adapters with friendly labels."""
+    adapters = []
+    try:
+        stats = {}
+        try:
+            stats = psutil.net_if_stats()
+        except Exception:
+            pass
+
+        for iface, addrs in psutil.net_if_addrs().items():
+            if iface == "lo" or iface.startswith(("veth", "docker", "br-", "virbr")):
+                continue
+            ipv4s = [
+                a.address
+                for a in addrs
+                if getattr(a, "family", None) == socket.AF_INET
+                and a.address
+                and not a.address.startswith(("127.", "169.254."))
+            ]
+            if not ipv4s:
+                continue
+            low = iface.lower()
+            if low.startswith(("wl", "wlan")):
+                kind = "Wi-Fi"
+                sort_key = (1, iface)
+            elif low.startswith(("eth", "en")):
+                kind = "Ethernet"
+                sort_key = (0, iface)
+            else:
+                kind = "Network"
+                sort_key = (2, iface)
+            is_up = bool(stats[iface].isup) if iface in stats else True
+            for addr in ipv4s:
+                adapters.append((sort_key, {
+                    "name": iface,
+                    "type": kind,
+                    "ip": addr,
+                    "up": is_up,
+                }))
+    except Exception as e:
+        logger.debug(f"Error enumerating network interfaces: {e}")
+    adapters.sort(key=lambda item: item[0])
+    return [item[1] for item in adapters]
+
+
 def get_system_info():
     """Gathers technical specs of the host system with short caching to prevent poll contention."""
     now = time.monotonic()
@@ -186,6 +243,7 @@ def get_system_info():
                 "memory": f"{psutil.virtual_memory().percent:.1f}%",
                 "uptime": max(0, int(time.time() - psutil.boot_time())),
                 "ip_address": ip,
+                "network_interfaces": _get_network_interfaces(),
             }
             _sysinfo_cache["ts"] = now
             _sysinfo_cache["data"] = data
@@ -196,10 +254,42 @@ def get_system_info():
 
 
 def _version_to_tuple(version_str):
-    parts = re.findall(r"\d+", str(version_str).lstrip("vV"))
+    parts = [int(p) for p in re.findall(r"\d+", str(version_str).lstrip("vV"))]
     if not parts:
         return (0, 0, 0)
-    return tuple(int(p) for p in parts)
+    # Trim trailing zeros beyond 3 segments and pad up to 3 so "3.0" == "3.0.0"
+    while len(parts) > 3 and parts[-1] == 0:
+        parts.pop()
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+
+def _fetch_latest_github_release(owner_repo):
+    """Query GitHub Releases API for the latest published release tag and version."""
+    url = f"https://api.github.com/repos/{owner_repo}/releases/latest"
+    resp = requests.get(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"TonysOpenSurvPro/{VERSION}",
+        },
+        timeout=6,
+    )
+    if resp.status_code == 404:
+        return None, "No published releases found"
+    if resp.status_code != 200:
+        return None, f"GitHub API returned HTTP {resp.status_code}"
+    data = resp.json() or {}
+    tag_name = str(data.get("tag_name") or "").strip()
+    if not tag_name:
+        return None, "Latest release has no tag_name"
+    return {
+        "tag": tag_name,
+        "version": tag_name.lstrip("vV"),
+        "name": str(data.get("name") or tag_name).strip(),
+        "url": data.get("html_url") or "",
+    }, None
 
 
 def _extract_version_from_text(text):
@@ -252,86 +342,37 @@ def _get_local_gui_editor_info(force_refresh=False):
 
 
 def _check_gui_editor_update():
-    """Check GitHub main branch for GUI Editor updates using git ls-remote + raw version lookup."""
+    """Check GitHub Releases for the latest Tonys OpenSurv Manager (GUI Editor) release."""
     local_info = _get_local_gui_editor_info(force_refresh=True)
     result = {
         "installed": local_info["installed"],
         "local_version": local_info["local_version"],
         "local_commit": local_info["local_commit"],
         "remote_version": None,
-        "remote_commit": None,
+        "remote_tag": None,
+        "release_url": None,
         "update_available": False,
     }
     if not local_info["installed"]:
         return result
 
-    remote_sha = None
     try:
-        res = subprocess.run(
-            ["git", "ls-remote", "--heads", GUI_EDITOR_REPO_URL, "main"],
-            capture_output=True,
-            text=True,
-            timeout=8,
-        )
-        if res.returncode == 0 and res.stdout.strip():
-            remote_sha = res.stdout.strip().split()[0]
-    except (subprocess.SubprocessError, FileNotFoundError, OSError) as e:
-        logger.debug(f"GUI Editor git ls-remote failed: {e}")
-
-    # Fallback to GitHub commits API if git ls-remote failed
-    if not remote_sha:
-        try:
-            resp = requests.get(
-                "https://api.github.com/repos/BigTonyTones/Tonys-OpenSurv-Gui-Editor/commits/main",
-                headers={"Accept": "application/vnd.github+json", "User-Agent": "OpenSurvPro"},
-                timeout=6,
+        release, err = _fetch_latest_github_release(GUI_EDITOR_GITHUB_REPO)
+        if err:
+            result["error"] = err
+            return result
+        result["remote_tag"] = release["tag"]
+        result["remote_version"] = release["version"]
+        result["release_url"] = release["url"]
+        if local_info["local_version"]:
+            result["update_available"] = (
+                _version_to_tuple(release["version"]) > _version_to_tuple(local_info["local_version"])
             )
-            if resp.status_code == 200:
-                remote_sha = resp.json().get("sha")
-        except Exception as e:
-            logger.debug(f"GUI Editor GitHub API fallback failed: {e}")
-
-    # Fetch remote VERSION constant from raw server.py (no API rate limit)
-    try:
-        resp = requests.get(f"{GUI_EDITOR_RAW_SERVER_URL}?t={int(time.time())}", timeout=5)
-        if resp.status_code == 200:
-            result["remote_version"] = _extract_version_from_text(resp.text[:4096])
+        else:
+            result["update_available"] = True
     except Exception as e:
-        logger.debug(f"GUI Editor remote version fetch failed: {e}")
-
-    if not remote_sha and not result["remote_version"]:
-        result["error"] = "Could not reach GUI Editor repository"
-        return result
-
-    if remote_sha:
-        result["remote_commit"] = remote_sha[:7]
-        local_full = local_info["local_commit_full"]
-        if local_full and remote_sha != local_full:
-            # Verify remote commit is not already an ancestor of local HEAD (avoids nagging if local is ahead)
-            try:
-                anc = subprocess.run(
-                    [
-                        "git",
-                        "-c",
-                        f"safe.directory={GUI_EDITOR_DIR}",
-                        "-C",
-                        GUI_EDITOR_DIR,
-                        "merge-base",
-                        "--is-ancestor",
-                        remote_sha,
-                        "HEAD",
-                    ],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=5,
-                )
-                result["update_available"] = (anc.returncode != 0)
-            except (subprocess.SubprocessError, FileNotFoundError, OSError):
-                result["update_available"] = True
-    elif result["remote_version"] and local_info["local_version"]:
-        result["update_available"] = (
-            _version_to_tuple(result["remote_version"]) > _version_to_tuple(local_info["local_version"])
-        )
+        logger.debug(f"GUI Editor release check failed: {e}")
+        result["error"] = "Could not reach GitHub Releases"
 
     return result
 
@@ -433,18 +474,18 @@ def check_update():
         "gui_editor": _check_gui_editor_update(),
     }
     try:
-        repo_url = f"https://raw.githubusercontent.com/BigTonyTones/OpenSurvPro/main/version.txt?t={int(time.time())}"
-        response = requests.get(repo_url, timeout=5)
-        if response.status_code == 200:
-            remote_version = response.text.strip()
-            payload["remote"] = remote_version
-            payload["update_available"] = _version_to_tuple(remote_version) > _version_to_tuple(local_version)
+        release, err = _fetch_latest_github_release(OPENSURV_GITHUB_REPO)
+        if err:
+            payload["error"] = err
             return jsonify(payload)
-        payload["error"] = f"Update server returned HTTP {response.status_code}"
+        payload["remote"] = release["version"]
+        payload["remote_tag"] = release["tag"]
+        payload["release_url"] = release["url"]
+        payload["update_available"] = _version_to_tuple(release["version"]) > _version_to_tuple(local_version)
         return jsonify(payload)
     except Exception as e:
         logger.error(f"Error checking for updates: {e}")
-        payload["error"] = "Could not reach update server"
+        payload["error"] = "Could not reach GitHub Releases"
         return jsonify(payload)
 
 
@@ -453,9 +494,254 @@ def check_gui_update():
     return jsonify(_check_gui_editor_update())
 
 
+def _get_mpv_installed_info():
+    """Return installed mpv CLI and Debian package version."""
+    info = {"installed": False, "version": None, "dpkg_version": None}
+    try:
+        res = subprocess.run(
+            ["mpv", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if res.returncode == 0 and res.stdout:
+            first_line = res.stdout.splitlines()[0].strip()
+            m = re.search(r"mpv\s+([^\s]+)", first_line)
+            info["version"] = m.group(1) if m else first_line
+            info["installed"] = True
+    except (subprocess.SubprocessError, FileNotFoundError, OSError):
+        pass
+
+    try:
+        dres = subprocess.run(
+            ["dpkg-query", "-W", "-f=${Status}\t${Version}\n", "mpv"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if dres.returncode == 0 and "install ok installed" in dres.stdout:
+            parts = dres.stdout.strip().split("\t")
+            if len(parts) == 2 and parts[1]:
+                info["dpkg_version"] = parts[1].strip()
+                info["installed"] = True
+    except (subprocess.SubprocessError, FileNotFoundError, OSError):
+        pass
+    return info
+
+
+def _parse_apt_upgradable(stdout_text):
+    """Parse `LANG=C apt list --upgradable` output into structured package records."""
+    packages = []
+    pat = re.compile(r"^([^/\s]+)/(\S+)\s+(\S+)\s+(\S+)\s+\[upgradable from:\s+([^\]]+)\]")
+    for line in (stdout_text or "").splitlines():
+        m = pat.match(line.strip())
+        if not m:
+            continue
+        pkg_name, repo, new_ver, arch, cur_ver = m.groups()
+        packages.append({
+            "name": pkg_name,
+            "repo": repo,
+            "new_version": new_ver,
+            "arch": arch,
+            "current_version": cur_ver,
+        })
+    # Keep mpv pinned first if upgradable, then alphabetical
+    packages.sort(key=lambda p: (0 if p["name"] == "mpv" else 1, p["name"]))
+    return packages
+
+
+@app.route("/api/check-system-updates", methods=["GET", "POST"])
+def check_system_updates():
+    """Refresh apt package index and return upgradable system packages + mpv status."""
+    mpv_info = _get_mpv_installed_info()
+    refresh = request.args.get("refresh", "1") != "0"
+
+    if _sys_update_state.get("running"):
+        return jsonify({
+            "status": "busy",
+            "mpv": mpv_info,
+            "packages": [],
+            "count": 0,
+            "error": "A package upgrade is currently in progress.",
+        }), 409
+
+    if not shutil.which("apt-get") or not shutil.which("apt"):
+        return jsonify({
+            "status": "error",
+            "mpv": mpv_info,
+            "packages": [],
+            "count": 0,
+            "error": "APT package manager is not available on this system.",
+        }), 400
+
+    with _sys_pkg_lock:
+        try:
+            if refresh:
+                upd = subprocess.run(
+                    ["sudo", "apt-get", "update", "-qq"],
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                )
+                if upd.returncode != 0:
+                    err_msg = (upd.stderr or upd.stdout or "apt-get update failed").strip()
+                    logger.warning(f"API: apt-get update returned {upd.returncode}: {err_msg}")
+                    return jsonify({
+                        "status": "error",
+                        "mpv": mpv_info,
+                        "packages": [],
+                        "count": 0,
+                        "error": err_msg.splitlines()[-1] if err_msg else "apt-get update failed",
+                    }), 500
+
+            env = os.environ.copy()
+            env["LANG"] = "C"
+            env["LC_ALL"] = "C"
+            listed = subprocess.run(
+                ["apt", "list", "--upgradable"],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=30,
+            )
+            packages = _parse_apt_upgradable(listed.stdout)
+            mpv_pkg = next((p for p in packages if p["name"] == "mpv"), None)
+            mpv_info["update_available"] = mpv_pkg is not None
+            if mpv_pkg:
+                mpv_info["candidate_version"] = mpv_pkg["new_version"]
+                mpv_info["current_version"] = mpv_pkg["current_version"]
+
+            return jsonify({
+                "status": "success",
+                "mpv": mpv_info,
+                "packages": packages,
+                "count": len(packages),
+            })
+        except subprocess.TimeoutExpired:
+            return jsonify({
+                "status": "error",
+                "mpv": mpv_info,
+                "packages": [],
+                "count": 0,
+                "error": "Timed out checking APT package updates.",
+            }), 504
+        except Exception as e:
+            logger.exception("API: Error checking system updates")
+            return jsonify({
+                "status": "error",
+                "mpv": mpv_info,
+                "packages": [],
+                "count": 0,
+                "error": str(e),
+            }), 500
+
+
+@app.route("/api/apply-system-updates", methods=["POST"])
+def apply_system_updates():
+    """Upgrade all or selected APT packages in the background without blocking HTTP."""
+    if not shutil.which("apt-get"):
+        return jsonify({"status": "error", "message": "APT is not available on this host."}), 400
+
+    body = request.get_json(silent=True) or {}
+    mode = str(body.get("mode", "selected")).strip().lower()
+    raw_packages = body.get("packages") or []
+
+    if mode not in ("all", "selected"):
+        return jsonify({"status": "error", "message": "Invalid update mode."}), 400
+
+    validated_pkgs = []
+    if mode == "selected":
+        if not isinstance(raw_packages, list) or not raw_packages:
+            return jsonify({"status": "error", "message": "Select at least one package to upgrade."}), 400
+        for item in raw_packages:
+            name = str(item).strip()
+            if not _VALID_APT_PKG_RE.match(name):
+                return jsonify({"status": "error", "message": f"Invalid package name: {name}"}), 400
+            if name not in validated_pkgs:
+                validated_pkgs.append(name)
+
+    if not _sys_pkg_lock.acquire(blocking=False):
+        return jsonify({"status": "error", "message": "A system package operation is already running."}), 409
+
+    _sys_update_state.update({
+        "running": True,
+        "done": False,
+        "success": None,
+        "message": "Upgrading all packages..." if mode == "all" else f"Upgrading {len(validated_pkgs)} package(s)...",
+        "output": "",
+        "packages": list(validated_pkgs),
+        "mpv_upgraded": ("mpv" in validated_pkgs) or (mode == "all"),
+    })
+
+    def _run_apt_upgrade():
+        try:
+            apt_opts = [
+                "sudo",
+                "env",
+                "DEBIAN_FRONTEND=noninteractive",
+                "apt-get",
+            ]
+            if mode == "all":
+                cmd = apt_opts + [
+                    "upgrade", "-y",
+                    "-o", "Dpkg::Options::=--force-confdef",
+                    "-o", "Dpkg::Options::=--force-confold",
+                ]
+            else:
+                cmd = apt_opts + [
+                    "install", "-y", "--only-upgrade",
+                    "-o", "Dpkg::Options::=--force-confdef",
+                    "-o", "Dpkg::Options::=--force-confold",
+                    "--",
+                ] + validated_pkgs
+
+            logger.info(f"API: Running system package upgrade (mode={mode}, pkgs={validated_pkgs or 'ALL'})")
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            tail_lines = []
+            for line in proc.stdout:
+                cleaned = line.rstrip("\r\n")
+                if cleaned:
+                    tail_lines.append(cleaned)
+                    if len(tail_lines) > 80:
+                        tail_lines.pop(0)
+                    _sys_update_state["output"] = "\n".join(tail_lines)
+            rc = proc.wait(timeout=600)
+            _sys_update_state["running"] = False
+            _sys_update_state["done"] = True
+            _sys_update_state["success"] = (rc == 0)
+            _sys_update_state["message"] = (
+                "System package upgrade completed."
+                if rc == 0
+                else f"Package upgrade exited with code {rc}."
+            )
+            logger.info(f"API: System package upgrade finished (rc={rc})")
+        except Exception as e:
+            logger.exception("API: System package upgrade failed")
+            _sys_update_state["running"] = False
+            _sys_update_state["done"] = True
+            _sys_update_state["success"] = False
+            _sys_update_state["message"] = f"Upgrade failed: {e}"
+        finally:
+            _sys_pkg_lock.release()
+
+    threading.Thread(target=_run_apt_upgrade, daemon=True).start()
+    return jsonify({"status": "started", "message": _sys_update_state["message"]}), 202
+
+
+@app.route("/api/system-update-status")
+def system_update_status():
+    return jsonify(dict(_sys_update_state))
+
+
 @app.route("/api/apply-gui-update", methods=["POST"])
 def apply_gui_update():
-    """Updates Tonys OpenSurv GUI Editor from GitHub main and restarts it in place without rebooting."""
+    """Updates Tonys OpenSurv GUI Editor to the latest GitHub Release tag and restarts it in place."""
     server_py = os.path.join(GUI_EDITOR_DIR, "server.py")
     if not os.path.isdir(GUI_EDITOR_DIR) or not os.path.isfile(server_py):
         return jsonify({"status": "error", "message": "GUI Editor is not installed on this host."}), 400
@@ -464,15 +750,22 @@ def apply_gui_update():
         return jsonify({"status": "error", "message": "GUI Editor update is already in progress."}), 409
 
     try:
-        logger.info("API: Updating Tonys OpenSurv GUI Editor in place...")
+        release, err = _fetch_latest_github_release(GUI_EDITOR_GITHUB_REPO)
+        if err or not release:
+            return jsonify({"status": "error", "message": err or "Could not find latest GitHub release."}), 502
+
+        target_tag = release["tag"]
+        if not re.match(r"^[A-Za-z0-9._-]+$", target_tag):
+            return jsonify({"status": "error", "message": f"Invalid release tag: {target_tag}"}), 400
+
+        logger.info(f"API: Updating Tonys OpenSurv GUI Editor to release {target_tag} in place...")
         req_file = os.path.join(GUI_EDITOR_DIR, "requirements.txt")
         req_hash_before = _file_sha256(req_file)
 
-        # Fetch latest main and hard-reset tracked files cleanly (handles prior zip-based GUI updates
-        # or root-owned files written by Manager's built-in updater while preserving untracked backups).
+        # Fetch release tags and reset tracked files cleanly to the latest release tag
         git_base = ["sudo", "git", "-c", f"safe.directory={GUI_EDITOR_DIR}", "-C", GUI_EDITOR_DIR]
         fetch = subprocess.run(
-            git_base + ["fetch", "origin", "main"],
+            git_base + ["fetch", "--tags", "origin"],
             capture_output=True,
             text=True,
             timeout=60,
@@ -480,10 +773,10 @@ def apply_gui_update():
         if fetch.returncode != 0:
             err_msg = (fetch.stderr or fetch.stdout or "git fetch failed").strip()
             logger.error(f"API: GUI Editor git fetch failed: {err_msg}")
-            return jsonify({"status": "error", "message": f"Could not fetch latest release: {err_msg}"}), 500
+            return jsonify({"status": "error", "message": f"Could not fetch release {target_tag}: {err_msg}"}), 500
 
         reset = subprocess.run(
-            git_base + ["reset", "--hard", "origin/main"],
+            git_base + ["reset", "--hard", target_tag],
             capture_output=True,
             text=True,
             timeout=30,
@@ -491,7 +784,7 @@ def apply_gui_update():
         if reset.returncode != 0:
             err_msg = (reset.stderr or reset.stdout or "git reset failed").strip()
             logger.error(f"API: GUI Editor git reset failed: {err_msg}")
-            return jsonify({"status": "error", "message": f"Could not apply update: {err_msg}"}), 500
+            return jsonify({"status": "error", "message": f"Could not apply release {target_tag}: {err_msg}"}), 500
 
         subprocess.run(
             ["sudo", "chown", "-R", "opensurv:opensurv", GUI_EDITOR_DIR],
@@ -568,7 +861,7 @@ def apply_gui_update():
 
 @app.route("/api/apply-update", methods=["POST"])
 def apply_update():
-    """Pulls the latest code and runs the auto installer detached from LightDM's cgroup."""
+    """Checks out the latest GitHub Release tag and runs the auto installer detached from LightDM."""
     repo_path_file = os.path.join(BASE_DIR, ".repo_path")
     if not os.path.isfile(repo_path_file):
         logger.error("API: .repo_path file not found. Cannot auto update.")
@@ -586,13 +879,26 @@ def apply_update():
         logger.error(f"API: Invalid repo_path '{repo_path}'. Cannot auto update.")
         return jsonify({"status": "error", "message": "Repository path is invalid."}), 400
 
-    logger.info(f"API: Scheduling auto-update in {repo_path}")
+    try:
+        release, err = _fetch_latest_github_release(OPENSURV_GITHUB_REPO)
+    except Exception as e:
+        return jsonify({"status": "error", "message": f"Could not reach GitHub Releases: {e}"}), 502
+
+    if err or not release:
+        return jsonify({"status": "error", "message": err or "No published release found."}), 502
+
+    target_tag = release["tag"]
+    if not re.match(r"^[A-Za-z0-9._-]+$", target_tag):
+        return jsonify({"status": "error", "message": f"Invalid release tag: {target_tag}"}), 400
+
+    logger.info(f"API: Scheduling auto-update to release {target_tag} in {repo_path}")
 
     def _run_update():
         try:
             time.sleep(1)
             quoted_repo = shlex.quote(repo_path)
-            update_cmd = f"cd {quoted_repo} && git pull && ./install.sh --auto"
+            quoted_tag = shlex.quote(target_tag)
+            update_cmd = f"cd {quoted_repo} && git fetch --tags origin && git checkout -f {quoted_tag} && ./install.sh --auto"
             # Detach into a transient systemd unit so `systemctl stop lightdm` inside install.sh
             # does not terminate the installer process halfway through.
             if shutil.which("systemd-run"):

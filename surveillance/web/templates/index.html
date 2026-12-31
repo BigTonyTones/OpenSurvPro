@@ -1,14 +1,13 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Tonys OpenSurv Pro</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v={{ version }}-pkg14">
 </head>
+
 <body>
     <!-- Top Command Bar -->
     <header class="topbar">
@@ -16,13 +15,17 @@
             <div class="header-brand">
                 <h1><strong>Tonys</strong> <span>OpenSurv Pro</span></h1>
                 <div class="brand-links">
-                    <a href="https://github.com/BigTonyTones/OpenSurvPro" target="_blank" rel="noopener noreferrer" class="brand-link-icon" title="View on GitHub" aria-label="GitHub Repository">
+                    <a href="https://github.com/BigTonyTones/OpenSurvPro" target="_blank" rel="noopener noreferrer"
+                        class="brand-link-icon" title="View on GitHub" aria-label="GitHub Repository">
                         <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z" />
+                            <path
+                                d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z" />
                         </svg>
                     </a>
-                    <a href="https://buymeacoffee.com/tonytones" target="_blank" rel="noopener noreferrer" class="brand-link-icon" title="Buy Me a Coffee" aria-label="Buy Me a Coffee">
-                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <a href="https://buymeacoffee.com/tonytones" target="_blank" rel="noopener noreferrer"
+                        class="brand-link-icon" title="Buy Me a Coffee" aria-label="Buy Me a Coffee">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="M18 8h1a4 4 0 0 1 0 8h-1" />
                             <path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z" />
                             <line x1="6" y1="2" x2="6" y2="5" />
@@ -45,9 +48,11 @@
                     <span>Check for Updates</span>
                 </button>
 
-                <a href="#" id="manager-link" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">
+                <a href="#" id="manager-link" target="_blank" rel="noopener noreferrer"
+                    class="btn btn-secondary btn-sm">
                     <span>OpenSurv Manager</span>
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
                         <polyline points="15 3 21 3 21 9"></polyline>
                         <line x1="10" y1="14" x2="21" y2="3"></line>
@@ -67,8 +72,12 @@
             </div>
             <div class="update-bar-actions">
                 <button class="btn btn-primary btn-sm" onclick="applyUpdate()">Install &amp; Reboot</button>
-                <button class="icon-btn" onclick="closeUpdateNotification()" aria-label="Dismiss OpenSurv update notice">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                <button class="icon-btn" onclick="closeUpdateNotification()"
+                    aria-label="Dismiss OpenSurv update notice">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
                 </button>
             </div>
         </div>
@@ -83,9 +92,14 @@
                 <span class="update-sub">Updates in place · no reboot required</span>
             </div>
             <div class="update-bar-actions">
-                <button class="btn btn-primary btn-sm" id="apply-gui-update-btn" onclick="applyGuiUpdate()">Update GUI Editor</button>
-                <button class="icon-btn" onclick="closeGuiUpdateNotification()" aria-label="Dismiss GUI Editor update notice">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                <button class="btn btn-primary btn-sm" id="apply-gui-update-btn" onclick="applyGuiUpdate()">Update GUI
+                    Editor</button>
+                <button class="icon-btn" onclick="closeGuiUpdateNotification()"
+                    aria-label="Dismiss GUI Editor update notice">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
                 </button>
             </div>
         </div>
@@ -94,36 +108,44 @@
     <!-- Main Workspace -->
     <main class="shell">
         <!-- KPI Telemetry Strip -->
-        <section class="kpi-strip" aria-label="System telemetry">
+        <section class="kpi-strip" id="kpi-strip" aria-label="System telemetry">
             <div class="kpi">
-                <div class="kpi-label">Streams Live</div>
-                <div class="kpi-value-row">
-                    <span class="kpi-value mono" id="kpi-streams">--</span>
-                    <span class="kpi-sub" id="kpi-streams-sub">Checking...</span>
+                <div class="kpi-main">
+                    <div class="kpi-label">Streams Live</div>
+                    <div class="kpi-value-row">
+                        <span class="kpi-value mono" id="kpi-streams">--</span>
+                        <span class="kpi-sub" id="kpi-streams-sub">Checking...</span>
+                    </div>
                 </div>
             </div>
 
             <div class="kpi">
-                <div class="kpi-label">CPU Load</div>
-                <div class="kpi-value-row">
-                    <span class="kpi-value mono" id="sys-cpu">--</span>
+                <div class="kpi-main">
+                    <div class="kpi-label">CPU Load</div>
+                    <div class="kpi-value-row">
+                        <span class="kpi-value mono" id="sys-cpu">--</span>
+                    </div>
+                    <div class="seg-meter" id="cpu-segs" aria-hidden="true"></div>
                 </div>
-                <div class="meter" aria-hidden="true"><div class="meter-fill" id="cpu-bar"></div></div>
             </div>
 
             <div class="kpi">
-                <div class="kpi-label">Memory</div>
-                <div class="kpi-value-row">
-                    <span class="kpi-value mono" id="sys-mem">--</span>
+                <div class="kpi-main">
+                    <div class="kpi-label">Memory</div>
+                    <div class="kpi-value-row">
+                        <span class="kpi-value mono" id="sys-mem">--</span>
+                    </div>
+                    <div class="seg-meter" id="mem-segs" aria-hidden="true"></div>
                 </div>
-                <div class="meter" aria-hidden="true"><div class="meter-fill" id="mem-bar"></div></div>
             </div>
 
             <div class="kpi">
-                <div class="kpi-label">Uptime</div>
-                <div class="kpi-value-row">
-                    <span class="kpi-value mono" id="sys-uptime">--</span>
-                    <span class="kpi-sub mono" id="sys-ip">--</span>
+                <div class="kpi-main">
+                    <div class="kpi-label">Uptime</div>
+                    <div class="kpi-value-row">
+                        <span class="kpi-value mono" id="sys-uptime">--</span>
+                        <span class="kpi-sub mono" id="sys-ip">--</span>
+                    </div>
                 </div>
             </div>
         </section>
@@ -153,10 +175,16 @@
 
                             <div class="playback-actions">
                                 <button class="btn btn-primary" id="next-btn" onclick="nextScreen()">
-                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19"></line></svg>
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                        stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"
+                                        aria-hidden="true">
+                                        <polygon points="5 4 15 12 5 20 5 4"></polygon>
+                                        <line x1="19" y1="5" x2="19" y2="19"></line>
+                                    </svg>
                                     <span>Next Screen</span>
                                 </button>
-                                <button class="btn btn-secondary" id="pause-btn" onclick="toggleRotation()">Pause</button>
+                                <button class="btn btn-secondary" id="pause-btn"
+                                    onclick="toggleRotation()">Pause</button>
                             </div>
                         </div>
 
@@ -198,21 +226,26 @@
                         </div>
                         <div class="spec-row">
                             <dt>Hostname</dt>
-                            <dd class="mono" id="sys-host">--</dd>
+                            <dd class="mono spec-host" id="sys-host">--</dd>
                         </div>
                         <div class="spec-row">
                             <dt>Displays</dt>
                             <dd id="monitor-list" class="monitor-summary">--</dd>
                         </div>
                         <div class="spec-row">
+                            <dt>Network</dt>
+                            <dd id="sys-net-list" class="monitor-summary">--</dd>
+                        </div>
+                        <div class="spec-row">
                             <dt>Tonys OpenSurv Pro</dt>
-                            <dd class="mono" id="local-version-display">{{ version }}</dd>
+                            <dd class="mono spec-ver" id="local-version-display">{{ version }}</dd>
                         </div>
                         <div class="spec-row">
                             <dt>OpenSurv Manager</dt>
                             <dd class="spec-value-inline">
-                                <span class="mono" id="gui-version-display">--</span>
-                                <button class="btn btn-secondary btn-xs" id="inline-gui-update-btn" style="display: none;" onclick="applyGuiUpdate()">Update</button>
+                                <span class="mono spec-ver" id="gui-version-display">--</span>
+                                <button class="btn btn-secondary btn-xs" id="inline-gui-update-btn"
+                                    style="display: none;" onclick="applyGuiUpdate()">Update</button>
                             </dd>
                         </div>
                     </dl>
@@ -228,7 +261,8 @@
                                 <div class="control-title">Restart OpenSurv</div>
                                 <div class="control-desc">Reloads configs and reconnects all camera feeds.</div>
                             </div>
-                            <button class="btn btn-secondary btn-sm" id="restart-btn" onclick="restartService()">Restart</button>
+                            <button class="btn btn-secondary btn-sm" id="restart-btn"
+                                onclick="restartService()">Restart</button>
                         </div>
 
                         <div class="control-item">
@@ -244,7 +278,8 @@
                                 <div class="control-title">Reboot Host</div>
                                 <div class="control-desc">Performs a full operating system restart.</div>
                             </div>
-                            <button class="btn btn-danger-outline btn-sm" id="reboot-btn" onclick="rebootHost()">Reboot</button>
+                            <button class="btn btn-danger-outline btn-sm" id="reboot-btn"
+                                onclick="rebootHost()">Reboot</button>
                         </div>
                     </div>
                 </section>
@@ -253,47 +288,117 @@
     </main>
 
     <!-- Software Updates Dialog -->
-    <div id="update-modal" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
+    <div id="update-modal" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true"
+        aria-labelledby="update-modal-title">
         <div class="modal-card modal-card-wide">
-            <div class="modal-head">
+            <div class="modal-head modal-head-spaced">
                 <h3 id="update-modal-title">Software Updates</h3>
                 <button class="icon-btn" onclick="closeUpdateModal()" aria-label="Close software updates">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
                 </button>
             </div>
-            <p class="modal-subtitle">Checks GitHub for the latest Tonys OpenSurv Pro and OpenSurv Manager releases.</p>
 
-            <div class="update-list">
-                <div class="update-row">
-                    <div class="update-row-info">
-                        <div class="update-row-title">Tonys OpenSurv Pro</div>
-                        <div class="update-row-meta mono" id="upd-core-versions">Checking GitHub...</div>
+            <div class="update-columns">
+                <div class="update-col">
+                    <div class="update-section-head">
+                        <span class="update-section-label">Applications</span>
                     </div>
-                    <div class="update-row-action" id="upd-core-action">
-                        <span class="update-status-text">Checking...</span>
+                    <div class="update-list">
+                        <div class="update-row">
+                            <div class="update-row-info">
+                                <div class="update-row-title">Tonys OpenSurv Pro</div>
+                                <div class="update-row-meta" id="upd-core-versions">Checking GitHub...</div>
+                            </div>
+                            <div class="update-row-action" id="upd-core-action">
+                                <span class="update-status-text">Checking...</span>
+                            </div>
+                        </div>
+
+                        <div class="update-row">
+                            <div class="update-row-info">
+                                <div class="update-row-title">Tonys OpenSurv Manager</div>
+                                <div class="update-row-meta" id="upd-gui-versions">Checking GitHub...</div>
+                            </div>
+                            <div class="update-row-action" id="upd-gui-action">
+                                <span class="update-status-text">Checking...</span>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
-                <div class="update-row">
-                    <div class="update-row-info">
-                        <div class="update-row-title">Tonys OpenSurv Manager (GUI Editor)</div>
-                        <div class="update-row-meta mono" id="upd-gui-versions">Checking GitHub...</div>
+                <div class="update-col">
+                    <div class="update-section-head">
+                        <span class="update-section-label">System Packages</span>
+                        <button class="btn btn-secondary btn-xs" id="check-sys-updates-btn"
+                            onclick="checkSystemUpdates(true)">Check Packages</button>
                     </div>
-                    <div class="update-row-action" id="upd-gui-action">
-                        <span class="update-status-text">Checking...</span>
+
+                    <div class="update-list">
+                        <div class="update-row">
+                            <div class="update-row-info">
+                                <div class="update-row-title">mpv</div>
+                                <div class="update-row-meta" id="upd-mpv-versions">Click Check Packages to scan apt
+                                </div>
+                            </div>
+                            <div class="update-row-action" id="upd-mpv-action">
+                                <span class="update-status-text">Not checked</span>
+                            </div>
+                        </div>
+
+                        <div id="sys-pkg-toolbar" class="sys-pkg-toolbar" style="display: none;">
+                            <div class="sys-pkg-select-actions">
+                                <button type="button" class="btn-link" onclick="toggleAllSystemPackages(true)">Select
+                                    all</button>
+                                <span class="sys-pkg-sep">/</span>
+                                <button type="button" class="btn-link"
+                                    onclick="toggleAllSystemPackages(false)">None</button>
+                                <span class="sys-pkg-count" id="sys-pkg-count">0 upgradable</span>
+                            </div>
+                            <div class="sys-pkg-upgrade-actions">
+                                <button class="btn btn-secondary btn-xs" id="upgrade-selected-btn"
+                                    onclick="applySystemUpdates('selected')" disabled>Upgrade Selected</button>
+                                <button class="btn btn-primary btn-xs" id="upgrade-all-btn"
+                                    onclick="applySystemUpdates('all')">Upgrade All</button>
+                            </div>
+                        </div>
+
+                        <div id="sys-pkg-list" class="sys-pkg-list" style="display: none;"></div>
+                    </div>
+                </div>
+
+                <div class="update-col" id="sys-terminal-col" style="display: none;">
+                    <div class="update-section-head">
+                        <span class="update-section-label">Output</span>
+                    </div>
+                    <div class="update-list">
+                        <pre id="sys-pkg-output" class="sys-pkg-output mono"></pre>
+                    </div>
+                </div>
+
+                <div class="update-col" id="sys-terminal-col" style="display: none;">
+                    <div class="update-section-head">
+                        <span class="update-section-label">Output</span>
+                    </div>
+                    <div class="update-list">
+                        <pre id="sys-pkg-output" class="sys-pkg-output mono"></pre>
                     </div>
                 </div>
             </div>
 
             <div class="modal-actions">
-                <button class="btn btn-secondary btn-sm" id="recheck-updates-btn" onclick="checkForUpdates(true, true)">Check Again</button>
+                <button class="btn btn-secondary btn-sm" id="recheck-updates-btn" onclick="recheckAllUpdates()">Check
+                    Again</button>
                 <button class="btn btn-primary btn-sm" onclick="closeUpdateModal()">Done</button>
             </div>
         </div>
     </div>
 
     <!-- In-App Confirmation Dialog -->
-    <div id="confirm-modal" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div id="confirm-modal" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true"
+        aria-labelledby="confirm-title">
         <div class="modal-card">
             <h3 id="confirm-title">Confirm Action</h3>
             <p id="confirm-message"></p>
@@ -307,7 +412,7 @@
     <!-- Toast Notifications -->
     <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-    <script src="{{ url_for('static', filename='js/script.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/script.js') }}?v={{ version }}-pkg14"></script>
 </body>
-</html>
 
+</html>

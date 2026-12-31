@@ -1,6 +1,6 @@
 # Tonys OpenSurv Pro
 
-**v3.0.0** · [GUI Editor](https://github.com/BigTonyTones/Tonys-OpenSurv-Gui-Editor) · [Issues](https://github.com/BigTonyTones/OpenSurvPro/issues) · [Buy Me a Coffee](https://buymeacoffee.com/tonytones)
+**v3.1** · [GUI Editor](https://github.com/BigTonyTones/Tonys-OpenSurv-Gui-Editor) · [Issues](https://github.com/BigTonyTones/OpenSurvPro/issues) · [Buy Me a Coffee](https://buymeacoffee.com/tonytones)
 
 A lightweight RTSP/HTTP camera display station for Linux, forked from [OpenSurv](https://github.com/OpenSurv/OpenSurv). It turns any Linux machine hooked up to a monitor or TV into a dedicated 24/7 camera wall with a web dashboard and drag-and-drop layout editor.
 

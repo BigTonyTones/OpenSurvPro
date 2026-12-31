@@ -4,6 +4,7 @@ let selectedMonitorIndex = 0;
 let lastStatusData = null;
 let lastStreamsSig = null;
 let lastMonitorsSig = null;
+let lastNetSig = null;
 let lastTabsSig = null;
 let lastPillsSig = null;
 
@@ -89,11 +90,25 @@ function parsePercent(val) {
 }
 
 function updateMeter(id, pct) {
-    const bar = document.getElementById(id);
-    if (!bar) return;
-    bar.style.width = `${pct}%`;
-    bar.classList.toggle('high', pct >= 85);
-    bar.classList.toggle('warn', pct >= 65 && pct < 85);
+    const prefix = id.replace('-bar', '');
+    const segWrap = document.getElementById(`${prefix}-segs`);
+    if (!segWrap) return;
+
+    if (segWrap.children.length === 0) {
+        for (let i = 0; i < 12; i++) {
+            const seg = document.createElement('span');
+            seg.className = 'seg-cell';
+            segWrap.appendChild(seg);
+        }
+    }
+    const lit = Math.round((pct / 100) * 12);
+    Array.from(segWrap.children).forEach((seg, idx) => {
+        if (idx < lit) {
+            seg.style.background = idx >= 10 ? '#ef4444' : (idx >= 8 ? '#eab308' : '#22c55e');
+        } else {
+            seg.style.background = '#1d2028';
+        }
+    });
 }
 
 function formatScreenName(rawName, index) {
@@ -173,6 +188,34 @@ function updateUI(data) {
         setElemText('sys-mem', data.system.memory || '--');
         setElemText('sys-uptime', formatUptime(data.system.uptime));
 
+        const netList = document.getElementById('sys-net-list');
+        if (netList) {
+            const ifaces = Array.isArray(data.system.network_interfaces) ? data.system.network_interfaces : [];
+            const netSig = JSON.stringify(ifaces);
+            if (netSig !== lastNetSig) {
+                lastNetSig = netSig;
+                netList.replaceChildren();
+                if (ifaces.length === 0) {
+                    netList.textContent = data.system.ip_address || '--';
+                } else {
+                    for (const nic of ifaces) {
+                        const row = document.createElement('span');
+                        const dot = document.createElement('span');
+                        dot.className = 'spec-dot';
+                        const label = document.createElement('span');
+                        label.textContent = `${nic.type} (${nic.name}) · `;
+                        const ipSpan = document.createElement('span');
+                        ipSpan.className = 'spec-ip';
+                        ipSpan.textContent = nic.ip;
+                        row.appendChild(dot);
+                        row.appendChild(label);
+                        row.appendChild(ipSpan);
+                        netList.appendChild(row);
+                    }
+                }
+            }
+        }
+
         updateMeter('cpu-bar', parsePercent(data.system.cpu_usage));
         updateMeter('mem-bar', parsePercent(data.system.memory));
 
@@ -199,9 +242,18 @@ function updateUI(data) {
             } else {
                 monitors.forEach(m => {
                     const line = document.createElement('div');
+                    const dot = document.createElement('span');
+                    dot.className = 'spec-dot';
+                    const nameSpan = document.createElement('span');
+                    nameSpan.textContent = `${m.monitor_id || `Monitor ${m.monitor_number + 1}`} · `;
+                    const resSpan = document.createElement('span');
+                    resSpan.className = 'spec-res';
                     const w = m.resolution ? m.resolution.width : '?';
                     const h = m.resolution ? m.resolution.height : '?';
-                    line.textContent = `${m.monitor_id || `Monitor ${m.monitor_number + 1}`} · ${w}×${h}`;
+                    resSpan.textContent = `${w}×${h}`;
+                    line.appendChild(dot);
+                    line.appendChild(nameSpan);
+                    line.appendChild(resSpan);
                     monitorList.appendChild(line);
                 });
             }
@@ -620,12 +672,15 @@ function renderUpdateModalData(data) {
                 btn.onclick = () => applyGuiUpdate(true);
                 guiAction.appendChild(btn);
             } else {
-                guiMeta.textContent = `Installed ${localVer}${localSha} · Matches GitHub main`;
+                guiMeta.textContent = `Installed ${localVer}${localSha}`;
                 setUpdateModalStatus(guiAction, 'Up to date', 'ok');
             }
         }
     }
 }
+
+let _sysPackages = [];
+let _sysPollTimer = null;
 
 function openUpdateModal() {
     const modal = document.getElementById('update-modal');
@@ -645,6 +700,273 @@ function openUpdateModal() {
     };
     document.addEventListener('keydown', _onUpdateModalKey);
     checkForUpdates(true, true);
+}
+
+function recheckAllUpdates() {
+    checkForUpdates(true, true);
+}
+
+function _renderMpvRow(mpv) {
+    const meta = document.getElementById('upd-mpv-versions');
+    const action = document.getElementById('upd-mpv-action');
+    if (!meta || !action) return;
+
+    if (!mpv || !mpv.installed) {
+        meta.textContent = 'mpv not detected';
+        setUpdateModalStatus(action, 'Not found', 'err');
+        return;
+    }
+    const curVer = mpv.dpkg_version || mpv.version || 'Installed';
+    if (mpv.update_available) {
+        meta.textContent = `Installed ${curVer} → ${mpv.candidate_version}`;
+        action.replaceChildren();
+        const btn = document.createElement('button');
+        btn.className = 'btn btn-primary btn-sm';
+        btn.textContent = 'Update mpv';
+        btn.onclick = () => applySystemUpdates('single', ['mpv']);
+        action.appendChild(btn);
+    } else {
+        meta.textContent = `Installed ${curVer}`;
+        setUpdateModalStatus(action, 'Up to date', 'ok');
+    }
+}
+
+function _updateSelectedPkgButtons() {
+    const checkboxes = document.querySelectorAll('.sys-pkg-checkbox');
+    const checked = Array.from(checkboxes).filter(cb => cb.checked).length;
+    const selBtn = document.getElementById('upgrade-selected-btn');
+    if (selBtn) {
+        selBtn.disabled = checked === 0;
+        selBtn.textContent = checked > 0 ? `Upgrade Selected (${checked})` : 'Upgrade Selected';
+    }
+}
+
+function toggleAllSystemPackages(checked) {
+    document.querySelectorAll('.sys-pkg-checkbox').forEach(cb => {
+        cb.checked = Boolean(checked);
+    });
+    _updateSelectedPkgButtons();
+}
+
+function _renderSystemPackages(packages) {
+    _sysPackages = Array.isArray(packages) ? packages : [];
+    const toolbar = document.getElementById('sys-pkg-toolbar');
+    const list = document.getElementById('sys-pkg-list');
+    const countEl = document.getElementById('sys-pkg-count');
+    if (!toolbar || !list) return;
+
+    list.replaceChildren();
+    if (_sysPackages.length === 0) {
+        toolbar.style.display = 'none';
+        list.style.display = 'none';
+        return;
+    }
+
+    toolbar.style.display = 'flex';
+    list.style.display = 'block';
+    if (countEl) {
+        countEl.textContent = `${_sysPackages.length} upgradable`;
+    }
+
+    for (const pkg of _sysPackages) {
+        const label = document.createElement('label');
+        label.className = 'sys-pkg-item';
+
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.className = 'sys-pkg-checkbox';
+        cb.value = pkg.name;
+        cb.checked = false;
+        cb.addEventListener('change', _updateSelectedPkgButtons);
+
+        const info = document.createElement('div');
+        info.className = 'sys-pkg-info';
+
+        const nameRow = document.createElement('div');
+        nameRow.className = 'sys-pkg-name-row';
+
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'sys-pkg-name';
+        nameSpan.textContent = pkg.name;
+        nameRow.appendChild(nameSpan);
+
+        const vers = document.createElement('div');
+        vers.className = 'sys-pkg-vers';
+        vers.textContent = `${pkg.current_version} → ${pkg.new_version}`;
+
+        info.appendChild(nameRow);
+        info.appendChild(vers);
+        label.appendChild(cb);
+        label.appendChild(info);
+        list.appendChild(label);
+    }
+    _updateSelectedPkgButtons();
+}
+
+function _showSysTerminal(initialText = null) {
+    const col = document.getElementById('sys-terminal-col');
+    const cols = document.querySelector('#update-modal .update-columns');
+    const card = document.querySelector('#update-modal .modal-card-wide');
+    const outEl = document.getElementById('sys-pkg-output');
+    if (col) col.style.display = 'block';
+    if (cols) cols.classList.add('has-terminal');
+    if (card) card.classList.add('has-terminal');
+    if (outEl) {
+        if (initialText !== null) outEl.textContent = initialText;
+        requestAnimationFrame(() => {
+            outEl.scrollTop = outEl.scrollHeight;
+        });
+    }
+}
+
+function _appendSysTerminal(line) {
+    const outEl = document.getElementById('sys-pkg-output');
+    if (!outEl) return;
+    _showSysTerminal();
+    outEl.textContent = outEl.textContent ? `${outEl.textContent}\n${line}` : line;
+    requestAnimationFrame(() => {
+        outEl.scrollTop = outEl.scrollHeight;
+    });
+}
+
+async function checkSystemUpdates(refresh = true) {
+    const checkBtn = document.getElementById('check-sys-updates-btn');
+    const mpvMeta = document.getElementById('upd-mpv-versions');
+    const mpvAction = document.getElementById('upd-mpv-action');
+    if (checkBtn) {
+        checkBtn.disabled = true;
+        checkBtn.textContent = 'Checking...';
+    }
+    if (mpvMeta) mpvMeta.textContent = 'Refreshing apt package lists...';
+    if (mpvAction) setUpdateModalStatus(mpvAction, 'Checking...');
+    _showSysTerminal(
+        refresh
+            ? '$ sudo apt-get update\nRefreshing package index...'
+            : '$ apt list --upgradable'
+    );
+
+    try {
+        const res = await fetch(`/api/check-system-updates?refresh=${refresh ? '1' : '0'}`);
+        const data = await res.json();
+        if (res.status === 409) {
+            _startSysUpgradePolling();
+            return;
+        }
+        _renderMpvRow(data.mpv);
+        if (!res.ok || data.error) {
+            if (mpvMeta && (!data.mpv || !data.mpv.installed)) {
+                mpvMeta.textContent = data.error || 'Could not check packages';
+            }
+            _appendSysTerminal(`Error: ${data.error || 'Failed to check system packages.'}`);
+            _renderSystemPackages([]);
+            showToast(data.error || 'Failed to check system packages.', 'error');
+            return;
+        }
+        const pkgs = data.packages || [];
+        const mpvVer = data.mpv && (data.mpv.dpkg_version || data.mpv.version);
+        _appendSysTerminal(
+            `Done. ${pkgs.length} upgradable package(s) found.` +
+            (mpvVer ? ` (mpv ${mpvVer}${data.mpv.update_available ? ` -> ${data.mpv.candidate_version}` : ' up to date'})` : '')
+        );
+        _renderSystemPackages(pkgs);
+    } catch (e) {
+        if (mpvMeta) mpvMeta.textContent = 'Could not reach system update API';
+        setUpdateModalStatus(mpvAction, 'Error', 'err');
+        _appendSysTerminal('Error: Could not reach system update API.');
+        _renderSystemPackages([]);
+    } finally {
+        if (checkBtn) {
+            checkBtn.disabled = false;
+            checkBtn.textContent = 'Check Packages';
+        }
+    }
+}
+
+function _setSysUpgradeBusy(busy) {
+    const ids = ['check-sys-updates-btn', 'upgrade-selected-btn', 'upgrade-all-btn', 'recheck-updates-btn'];
+    ids.forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.disabled = busy;
+    });
+    if (!busy) _updateSelectedPkgButtons();
+}
+
+function _startSysUpgradePolling() {
+    if (_sysPollTimer !== null) return;
+    _setSysUpgradeBusy(true);
+    const outEl = document.getElementById('sys-pkg-output');
+    _showSysTerminal(outEl && !outEl.textContent ? 'Starting apt-get upgrade...' : null);
+
+    _sysPollTimer = setInterval(async () => {
+        try {
+            const res = await fetch('/api/system-update-status');
+            const st = await res.json();
+            if (outEl && st.output) {
+                outEl.textContent = st.output;
+                requestAnimationFrame(() => {
+                    outEl.scrollTop = outEl.scrollHeight;
+                });
+            }
+            if (!st.running && st.done) {
+                clearInterval(_sysPollTimer);
+                _sysPollTimer = null;
+                _setSysUpgradeBusy(false);
+                if (st.success) {
+                    const extra = st.mpv_upgraded ? ' Restart OpenSurv to apply any mpv changes.' : '';
+                    showToast(`${st.message || 'Packages upgraded.'}${extra}`, 'success');
+                    checkSystemUpdates(false);
+                } else {
+                    showToast(st.message || 'Package upgrade failed.', 'error');
+                }
+            }
+        } catch (e) {
+            clearInterval(_sysPollTimer);
+            _sysPollTimer = null;
+            _setSysUpgradeBusy(false);
+        }
+    }, 1500);
+}
+
+async function applySystemUpdates(mode, explicitPackages = null) {
+    let packages = [];
+    if (mode === 'single' && Array.isArray(explicitPackages)) {
+        packages = explicitPackages;
+        mode = 'selected';
+    } else if (mode === 'selected') {
+        packages = Array.from(document.querySelectorAll('.sys-pkg-checkbox:checked')).map(cb => cb.value);
+        if (packages.length === 0) {
+            showToast('Select at least one package to upgrade.', 'error');
+            return;
+        }
+    }
+
+    const msg = mode === 'all'
+        ? `Upgrade all ${_sysPackages.length || ''} available system packages using apt-get?`
+        : `Upgrade selected package(s): ${packages.join(', ')}?`;
+
+    const ok = await confirmAction({
+        title: mode === 'all' ? 'Upgrade All System Packages?' : 'Upgrade Selected Packages?',
+        message: msg,
+        confirmLabel: mode === 'all' ? 'Upgrade All' : 'Upgrade Selected',
+    });
+    if (!ok) return;
+
+    try {
+        const res = await fetch('/api/apply-system-updates', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode, packages }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            showToast(data.message || 'Could not start package upgrade.', 'error');
+            return;
+        }
+        showToast(data.message || 'Package upgrade started...', 'info');
+        _startSysUpgradePolling();
+    } catch (e) {
+        showToast(`Package upgrade error: ${e.message}`, 'error');
+    }
 }
 
 function closeUpdateModal() {

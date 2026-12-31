@@ -162,7 +162,7 @@ def get_network_details():
 
 def generate_splash_image(
     output_path,
-    version="v3.0.0",
+    version="v3.1",
     width=1920,
     height=1080,
     status_badge="INITIALIZING",
