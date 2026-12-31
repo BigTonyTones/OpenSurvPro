@@ -4,7 +4,9 @@
 
 A lightweight RTSP/HTTP camera display station for Raspberry Pi and Linux, forked from [OpenSurv](https://github.com/OpenSurv/OpenSurv). It turns a Pi hooked up to an HDMI monitor or TV into a dedicated 24/7 camera wall with a web dashboard and drag-and-drop layout editor.
 
-![GUI Editor Preview](https://raw.githubusercontent.com/BigTonyTones/Tonys-OpenSurv-Gui-Editor/main/assets/preview_layout_example.png)
+![Tonys OpenSurv Manager - Camera Streams](assets/manager-streams.jpg)
+
+![Tonys OpenSurv Manager - Drag-and-Drop Layout Editor](assets/manager-layout-editor.jpg)
 
 ## Quick Install
 
