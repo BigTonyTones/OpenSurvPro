@@ -273,9 +273,50 @@ def _version_to_tuple(version_str):
     return tuple(parts)
 
 
-def _fetch_latest_github_release(owner_repo):
-    """Query GitHub Releases API for the latest published release tag and version."""
+_github_release_cache = {}
+_github_release_lock = threading.Lock()
+_GITHUB_RELEASE_CACHE_TTL = 1800.0
+
+
+def _fetch_latest_github_release_via_redirect(owner_repo):
+    """Fallback when api.github.com is rate-limited: resolve /releases/latest HTTP redirect."""
+    web_url = f"https://github.com/{owner_repo}/releases/latest"
+    resp = requests.get(
+        web_url,
+        headers={"User-Agent": f"TonysOpenSurvPro/{VERSION}"},
+        allow_redirects=False,
+        timeout=6,
+    )
+    if resp.status_code in (301, 302, 303, 307, 308):
+        loc = resp.headers.get("Location", "")
+        m = re.search(r"/releases/tag/([^/?#]+)$", loc)
+        if m:
+            tag_name = m.group(1).strip()
+            return {
+                "tag": tag_name,
+                "version": tag_name.lstrip("vV"),
+                "name": tag_name,
+                "url": f"https://github.com/{owner_repo}/releases/tag/{tag_name}",
+            }, None
+        if loc.rstrip("/").endswith("/releases"):
+            return None, "No published releases found"
+    if resp.status_code == 404:
+        return None, "No published releases found"
+    return None, f"GitHub returned HTTP {resp.status_code}"
+
+
+def _fetch_latest_github_release(owner_repo, force_refresh=False):
+    """Query GitHub Releases (with 30-min cache and redirect fallback on 403/429 rate limits)."""
+    now_mono = time.monotonic()
+    with _github_release_lock:
+        entry = _github_release_cache.get(owner_repo)
+        if not force_refresh and entry is not None and (now_mono - entry["ts"]) < _GITHUB_RELEASE_CACHE_TTL:
+            return dict(entry["data"]) if entry["data"] else None, entry["err"]
+
     url = f"https://api.github.com/repos/{owner_repo}/releases/latest"
+    release_data = None
+    err = None
+
     resp = requests.get(
         url,
         headers={
@@ -285,19 +326,29 @@ def _fetch_latest_github_release(owner_repo):
         timeout=6,
     )
     if resp.status_code == 404:
-        return None, "No published releases found"
-    if resp.status_code != 200:
-        return None, f"GitHub API returned HTTP {resp.status_code}"
-    data = resp.json() or {}
-    tag_name = str(data.get("tag_name") or "").strip()
-    if not tag_name:
-        return None, "Latest release has no tag_name"
-    return {
-        "tag": tag_name,
-        "version": tag_name.lstrip("vV"),
-        "name": str(data.get("name") or tag_name).strip(),
-        "url": data.get("html_url") or "",
-    }, None
+        err = "No published releases found"
+    elif resp.status_code in (403, 429):
+        release_data, err = _fetch_latest_github_release_via_redirect(owner_repo)
+    elif resp.status_code != 200:
+        err = f"GitHub API returned HTTP {resp.status_code}"
+    else:
+        data = resp.json() or {}
+        tag_name = str(data.get("tag_name") or "").strip()
+        if not tag_name:
+            err = "Latest release has no tag_name"
+        else:
+            release_data = {
+                "tag": tag_name,
+                "version": tag_name.lstrip("vV"),
+                "name": str(data.get("name") or tag_name).strip(),
+                "url": data.get("html_url") or "",
+            }
+
+    if release_data is not None or err == "No published releases found":
+        with _github_release_lock:
+            _github_release_cache[owner_repo] = {"ts": now_mono, "data": release_data, "err": err}
+
+    return (dict(release_data) if release_data else None), err
 
 
 def _extract_version_from_text(text):
