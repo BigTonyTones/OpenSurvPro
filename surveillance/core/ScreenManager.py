@@ -22,6 +22,10 @@ class ScreenManager:
         self._pygame_window_id = None
         self.screens_cfg = []
         self.disable_autorotation = False
+        self.is_deactivated = False
+        self.standby_message_enabled = False
+        self.standby_touch_override = False
+        self.allowed_screens = None
         self.all_screens = []
         self.max_index = -1
 
@@ -50,9 +54,131 @@ class ScreenManager:
             self.screens_cfg = essentials.get('screens') or []
             self.disable_autorotation = bool(essentials.get('disable_autorotation', False))
 
-    def _create_cached_screen(self):
-        if self.max_index < 1:
+    def _get_allowed_indices(self):
+        if not self.all_screens:
+            return []
+        if self.allowed_screens:
+            valid = [i for i in self.allowed_screens if 0 <= i <= self.max_index]
+            if valid:
+                return valid
+        return list(range(len(self.all_screens)))
+
+    def _get_next_allowed_index(self, from_index):
+        allowed = self._get_allowed_indices()
+        if not allowed:
+            return 0
+        if from_index in allowed:
+            pos = allowed.index(from_index)
+            return allowed[(pos + 1) % len(allowed)]
+        return allowed[0]
+
+    def set_allowed_screens(self, allowed_indices):
+        """Restrict active/rotating screens to a subset of 0-based indices (None = all screens)."""
+        if allowed_indices:
+            normalized = []
+            for i in allowed_indices:
+                if isinstance(i, int) and 0 <= i <= self.max_index and i not in normalized:
+                    normalized.append(i)
+            if not normalized:
+                normalized = None
+        else:
+            normalized = None
+
+        if normalized == self.allowed_screens:
             return
+
+        self.allowed_screens = normalized
+        logger.info(f"ScreenManager: {self.name}: allowed_screens set to {self.allowed_screens}")
+
+        if self.is_deactivated or not self.all_screens:
+            return
+
+        allowed = self._get_allowed_indices()
+        if self.activeindex not in allowed:
+            self.force_show_screen(allowed[0])
+            return
+
+        if len(allowed) <= 1:
+            if 0 <= self.currentcacheindex <= self.max_index:
+                self.all_screens[self.currentcacheindex].hide_all_streams()
+                self.all_screens[self.currentcacheindex].destroy()
+                self.currentcacheindex = -1
+        elif self.currentcacheindex not in allowed:
+            if 0 <= self.currentcacheindex <= self.max_index:
+                self.all_screens[self.currentcacheindex].hide_all_streams()
+                self.all_screens[self.currentcacheindex].destroy()
+                self.currentcacheindex = -1
+            self.futurecacheindex = self._get_next_allowed_index(self.activeindex)
+            self._create_cached_screen()
+
+    def deactivate(self, show_message=False, allow_touch_override=False, message="Schedule screen currently disabled"):
+        """Stop all streams and blank the display (standby mode)."""
+        show_msg = bool(show_message)
+        allow_touch = bool(allow_touch_override)
+        screen_buttons = [(i, f"Enable Screen {i + 1}") for i in range(len(self.all_screens))] if (allow_touch and self.all_screens) else None
+        if self.is_deactivated:
+            if self.standby_message_enabled != show_msg or self.standby_touch_override != allow_touch:
+                self.standby_message_enabled = show_msg
+                self.standby_touch_override = allow_touch
+                self.background_drawinstance.blank(
+                    refresh=True,
+                    message=message if show_msg else None,
+                    screen_buttons=screen_buttons,
+                )
+            return
+        logger.info(
+            f"ScreenManager: {self.name}: Deactivating display output "
+            f"(standby, show_message={show_msg}, allow_touch={allow_touch})"
+        )
+        self.is_deactivated = True
+        self.standby_message_enabled = show_msg
+        self.standby_touch_override = allow_touch
+        for screen in self.all_screens:
+            screen.hide_all_streams()
+            screen.destroy()
+        self.currentcacheindex = -1
+        self.background_drawinstance.blank(
+            refresh=True,
+            message=message if show_msg else None,
+            screen_buttons=screen_buttons,
+        )
+
+    def reactivate(self, initial_screen_index=None):
+        """Resume display output from standby mode."""
+        if not self.is_deactivated:
+            return
+        logger.info(f"ScreenManager: {self.name}: Reactivating display output")
+        self.is_deactivated = False
+        self.standby_touch_override = False
+        if not self.background_drawinstance.disable_pygame:
+            try:
+                import pygame
+                pygame.mouse.set_visible(False)
+            except Exception:
+                pass
+        allowed = self._get_allowed_indices()
+        if initial_screen_index is not None and 0 <= initial_screen_index <= self.max_index:
+            self.activeindex = initial_screen_index
+        elif allowed and self.activeindex not in allowed:
+            self.activeindex = allowed[0]
+        if self.all_screens:
+            self.background_drawinstance.placeholder(
+                0,
+                0,
+                int(self.monitor["resolution"]["width"]),
+                int(self.monitor["resolution"]["height"]),
+                "images/connecting.png",
+                self.all_screens[self.activeindex].get_rotate90(),
+            )
+            self.bootstrap()
+
+    def _create_cached_screen(self):
+        allowed = self._get_allowed_indices()
+        if len(allowed) <= 1:
+            return
+
+        if self.futurecacheindex not in allowed:
+            self.futurecacheindex = self._get_next_allowed_index(self.activeindex)
 
         future_screen = self.all_screens[self.futurecacheindex]
         if self.get_future_cached_screen_disable_probing_for_all_streams():
@@ -73,12 +199,7 @@ class ScreenManager:
             )
 
         self.currentcacheindex = self.futurecacheindex
-        self.futurecacheindex += 1
-        if self.futurecacheindex > self.max_index:
-            logger.debug(
-                f"ScreenManager: {self.name}: futurecacheindex ({self.futurecacheindex} > {self.max_index}), resetting"
-            )
-            self.futurecacheindex = 0
+        self.futurecacheindex = self._get_next_allowed_index(self.futurecacheindex)
 
     def get_active_screen_run_time(self):
         if not self.all_screens:
@@ -102,7 +223,7 @@ class ScreenManager:
 
     def force_show_screen(self, requested_index):
         """Force a particular screen (0-indexed) to be shown on-screen."""
-        if not self.all_screens:
+        if self.is_deactivated or not self.all_screens:
             return
 
         logger.debug(f"ScreenManager: {self.name}: activeindex={self.activeindex}, futurecacheindex={self.futurecacheindex}")
@@ -143,18 +264,21 @@ class ScreenManager:
             self.focus_background_pygame()
 
             # Cache next screen for upcoming normal rotation
-            if self.max_index >= 1:
-                self.futurecacheindex = requested_index + 1
-                if self.futurecacheindex > self.max_index:
-                    self.futurecacheindex = 0
+            allowed = self._get_allowed_indices()
+            if len(allowed) > 1:
+                self.futurecacheindex = self._get_next_allowed_index(requested_index)
                 self._create_cached_screen()
                 self.focus_background_pygame()
 
     def bootstrap(self):
         """Bootstraps the screen carousel: brings active screen live first, then pre-caches next screen."""
-        if not self.all_screens:
-            logger.warning(f"ScreenManager: {self.name}: bootstrap skipped, no screens configured")
+        if self.is_deactivated or not self.all_screens:
+            logger.warning(f"ScreenManager: {self.name}: bootstrap skipped (deactivated={self.is_deactivated})")
             return
+
+        allowed = self._get_allowed_indices()
+        if allowed and self.activeindex not in allowed:
+            self.activeindex = allowed[0]
 
         logger.debug(f"ScreenManager: {self.name}: bootstrap: starting active screen {self.all_screens[self.activeindex].name}")
         # Bring screen 1 live immediately so users see cameras as fast as possible
@@ -164,21 +288,24 @@ class ScreenManager:
         self.focus_background_pygame()
 
         # Pre-cache next screen in the background if more than one screen is configured
-        if self.max_index >= 1:
+        if len(allowed) > 1:
+            self.futurecacheindex = self._get_next_allowed_index(self.activeindex)
             self._create_cached_screen()
             self.focus_background_pygame()
 
     def rotate_next(self):
         """Destroys current screen and reveals the cached next screen, then pre-caches the following screen."""
-        if not self.all_screens:
+        if self.is_deactivated or not self.all_screens:
             return
 
-        if self.max_index <= 0:
-            logger.debug(f"ScreenManager: {self.name}: rotate_next: only one screen configured, do not rotate")
+        allowed = self._get_allowed_indices()
+        if len(allowed) <= 1:
+            logger.debug(f"ScreenManager: {self.name}: rotate_next: only one allowed screen, do not rotate")
             self.all_screens[self.activeindex].reset_active_timer()
             return
 
-        if self.currentcacheindex < 0 or self.currentcacheindex > self.max_index:
+        if self.currentcacheindex not in allowed:
+            self.futurecacheindex = self._get_next_allowed_index(self.activeindex)
             self._create_cached_screen()
 
         logger.debug(
@@ -317,7 +444,7 @@ class ScreenManager:
 
     def update_active_screen(self, skip_update_connectable_camera=False):
         """Probe and update connectable camera streams on the currently displayed screen."""
-        if not self.all_screens:
+        if self.is_deactivated or not self.all_screens:
             return
         active_screen = self.all_screens[self.activeindex]
         logger.debug(f"ScreenManager: {self.name}: update_active_screen {active_screen.name}")
@@ -329,7 +456,7 @@ class ScreenManager:
             self.focus_background_pygame()
 
     def run_watchdogs_active_screen(self):
-        if not self.all_screens:
+        if self.is_deactivated or not self.all_screens:
             return
         active_screen = self.all_screens[self.activeindex]
         logger.debug(f"ScreenManager: {self.name}: run_watchdogs_active_screen for {active_screen.name}")
@@ -354,6 +481,9 @@ class ScreenManager:
             "active_index": self.activeindex,
             "active_screen": active_screen_status,
             "disable_autorotation": self.disable_autorotation,
+            "is_deactivated": self.is_deactivated,
+            "allowed_screens": self.allowed_screens,
+            "effective_screens_count": len(self._get_allowed_indices()),
             "screens_count": len(self.all_screens),
             "screens": [{"index": idx, "name": s.name, "duration": s.duration} for idx, s in enumerate(self.all_screens)],
         }

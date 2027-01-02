@@ -51,7 +51,7 @@ def get_local_version():
                         return ver
             except OSError:
                 pass
-    return "3.1"
+    return "3.2"
 
 
 # Separate config.py so it can be imported as global config without passing to every class

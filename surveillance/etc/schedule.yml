@@ -1,0 +1,19 @@
+# Display Schedule Configuration
+# Managed via the OpenSurv Pro Web Dashboard or edited manually.
+#
+# enabled: true/false - Master switch for automatic schedule rules.
+# manual_standby: true/false - When true, deactivates display output immediately until reactivated.
+# rules: List of schedule windows evaluated top-to-bottom (first matching enabled rule wins).
+#   - id: Unique identifier
+#     name: Friendly rule name
+#     enabled: true/false
+#     days: List of weekdays (0=Monday .. 6=Sunday)
+#     start_time: "HH:MM" (24-hour)
+#     end_time: "HH:MM" (24-hour; if end_time < start_time, wraps overnight)
+#     monitor_index: null (all monitors) or 0, 1, ...
+#     action: "screens" or "deactivate"
+#     screens: List of 0-based screen indices (e.g. [0, 1]); empty means all screens
+
+enabled: false
+manual_standby: false
+rules: []

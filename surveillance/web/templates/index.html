@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Tonys OpenSurv Pro</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v={{ version }}-pkg14">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v={{ version }}-pkg21">
 </head>
 
 <body>
@@ -38,6 +38,8 @@
             </div>
 
             <div class="topbar-actions">
+                <span class="topbar-clock mono" id="topbar-clock-text">--:--:--</span>
+
                 <div class="conn-indicator" id="status-badge" role="status" aria-live="polite">
                     <span class="conn-dot"></span>
                     <span id="system-status">Online</span>
@@ -185,6 +187,8 @@
                                 </button>
                                 <button class="btn btn-secondary" id="pause-btn"
                                     onclick="toggleRotation()">Pause</button>
+                                <button class="btn btn-secondary" id="standby-btn"
+                                    onclick="toggleStandby()">Deactivate</button>
                             </div>
                         </div>
 
@@ -193,6 +197,41 @@
                         </div>
 
                         <div id="screen-pills" class="screen-selector" style="display: none;"></div>
+
+                        <label class="standby-msg-option" for="manual-standby-msg-toggle">
+                            <input type="checkbox" id="manual-standby-msg-toggle"
+                                onchange="toggleManualStandbyMessage(this.checked)">
+                            <span>Show "Schedule screen currently disabled" on screen when deactivated</span>
+                        </label>
+                        <label class="standby-msg-option" for="manual-touch-override-toggle">
+                            <input type="checkbox" id="manual-touch-override-toggle"
+                                onchange="toggleManualTouchOverride(this.checked)">
+                            <span>Show touchscreen buttons to enable a screen when deactivated</span>
+                        </label>
+                        <div class="timeout-inline-row" id="manual-touch-timeout-row">
+                            <label for="manual-touch-timeout">Return to off after</label>
+                            <input type="number" id="manual-touch-timeout" class="form-input timeout-input mono"
+                                min="0" max="86400" value="60" onchange="updateManualTouchTimeout(this.value)">
+                            <span class="form-hint">sec (0 = stay on)</span>
+                        </div>
+                    </div>
+                </section>
+
+                <section class="panel" id="schedule-panel">
+                    <div class="panel-head">
+                        <div class="panel-title-group">
+                            <h2>Display Schedule</h2>
+                            <span class="panel-meta" id="schedule-status-meta">Disabled</span>
+                        </div>
+                        <div class="schedule-head-actions">
+                            <button class="btn btn-secondary btn-sm" onclick="openTimeModal()">Time Settings</button>
+                            <button class="btn btn-secondary btn-sm" id="schedule-toggle-btn"
+                                onclick="toggleScheduleEnabled()">Enable Schedule</button>
+                            <button class="btn btn-primary btn-sm" onclick="openScheduleModal()">+ Add Rule</button>
+                        </div>
+                    </div>
+                    <div class="schedule-list" id="schedule-rules-list">
+                        <div class="empty-state">No schedule rules configured.</div>
                     </div>
                 </section>
 
@@ -231,6 +270,14 @@
                         <div class="spec-row">
                             <dt>Displays</dt>
                             <dd id="monitor-list" class="monitor-summary">--</dd>
+                        </div>
+                        <div class="spec-row">
+                            <dt>System Time</dt>
+                            <dd class="spec-value-inline">
+                                <span class="mono" id="sys-time-display">--</span>
+                                <button class="btn btn-secondary btn-xs" onclick="openTimeModal()">Time &amp;
+                                    NTP</button>
+                            </dd>
                         </div>
                         <div class="spec-row">
                             <dt>Network</dt>
@@ -396,6 +443,158 @@
         </div>
     </div>
 
+    <!-- Schedule Rule Modal -->
+    <div id="schedule-modal" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true"
+        aria-labelledby="schedule-modal-title">
+        <div class="modal-card modal-card-schedule">
+            <div class="modal-head modal-head-spaced">
+                <h3 id="schedule-modal-title">Add Schedule Rule</h3>
+                <button class="icon-btn" onclick="closeScheduleModal()" aria-label="Close schedule rule dialog">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
+            </div>
+
+            <form id="schedule-rule-form" class="schedule-form" onsubmit="saveScheduleRule(event)">
+                <input type="hidden" id="sched-rule-id" value="">
+
+                <div class="form-field">
+                    <label for="sched-rule-name">Name</label>
+                    <input type="text" id="sched-rule-name" class="form-input" placeholder="Daytime" maxlength="64"
+                        required>
+                </div>
+
+                <div class="form-row-2">
+                    <div class="form-field">
+                        <label for="sched-start-time">Start</label>
+                        <input type="time" id="sched-start-time" class="form-input mono" value="08:00" required>
+                    </div>
+                    <div class="form-field">
+                        <label for="sched-end-time">End</label>
+                        <input type="time" id="sched-end-time" class="form-input mono" value="18:00" required>
+                    </div>
+                </div>
+
+                <div class="form-field">
+                    <div class="form-label-row">
+                        <label>Days</label>
+                        <div class="day-presets">
+                            <button type="button" class="btn-link"
+                                onclick="setScheduleDays([0,1,2,3,4,5,6])">All</button>
+                            <span class="sys-pkg-sep">/</span>
+                            <button type="button" class="btn-link"
+                                onclick="setScheduleDays([0,1,2,3,4])">Mon–Fri</button>
+                            <span class="sys-pkg-sep">/</span>
+                            <button type="button" class="btn-link" onclick="setScheduleDays([5,6])">Sat–Sun</button>
+                        </div>
+                    </div>
+                    <div class="check-row" id="sched-days-pills">
+                        <label class="check-inline"><input type="checkbox" data-day="0" checked><span>Mon</span></label>
+                        <label class="check-inline"><input type="checkbox" data-day="1" checked><span>Tue</span></label>
+                        <label class="check-inline"><input type="checkbox" data-day="2" checked><span>Wed</span></label>
+                        <label class="check-inline"><input type="checkbox" data-day="3" checked><span>Thu</span></label>
+                        <label class="check-inline"><input type="checkbox" data-day="4" checked><span>Fri</span></label>
+                        <label class="check-inline"><input type="checkbox" data-day="5" checked><span>Sat</span></label>
+                        <label class="check-inline"><input type="checkbox" data-day="6" checked><span>Sun</span></label>
+                    </div>
+                </div>
+
+                <div class="form-field" id="sched-monitor-field" style="display: none;">
+                    <label for="sched-monitor">Display</label>
+                    <select id="sched-monitor" class="form-input" onchange="renderScheduleScreenCheckboxes()"></select>
+                </div>
+
+                <div class="form-field">
+                    <label for="sched-action">Action</label>
+                    <select id="sched-action" class="form-input" onchange="onScheduleActionChange()">
+                        <option value="screens">Show Screens</option>
+                        <option value="deactivate">Deactivate Display</option>
+                    </select>
+                </div>
+
+                <div class="form-field" id="sched-screens-field">
+                    <label>Screens</label>
+                    <div class="sched-screens-grid" id="sched-screens-grid"></div>
+                    <div class="form-hint">None selected rotates all screens.</div>
+                </div>
+
+                <div class="form-field" id="sched-standby-msg-field" style="display: none;">
+                    <label class="standby-msg-option" for="sched-standby-msg">
+                        <input type="checkbox" id="sched-standby-msg" checked>
+                        <span>Show "Schedule screen currently disabled" on screen</span>
+                    </label>
+                    <label class="standby-msg-option" for="sched-touch-override">
+                        <input type="checkbox" id="sched-touch-override" onchange="onSchedTouchOverrideChange()">
+                        <span>Show touchscreen buttons to manually enable a screen</span>
+                    </label>
+                    <div class="timeout-inline-row" id="sched-touch-timeout-row" style="display: none;">
+                        <label for="sched-touch-timeout">Return to off after</label>
+                        <input type="number" id="sched-touch-timeout" class="form-input timeout-input mono"
+                            min="0" max="86400" value="60">
+                        <span class="form-hint">sec (0 = stay on)</span>
+                    </div>
+                </div>
+
+                <div class="modal-actions">
+                    <button type="button" class="btn btn-secondary btn-sm"
+                        onclick="closeScheduleModal()">Cancel</button>
+                    <button type="submit" class="btn btn-primary btn-sm">Save Rule</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Time & NTP Settings Modal -->
+    <div id="time-modal" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true"
+        aria-labelledby="time-modal-title">
+        <div class="modal-card">
+            <div class="modal-head modal-head-spaced">
+                <h3 id="time-modal-title">Time &amp; NTP</h3>
+                <button class="icon-btn" onclick="closeTimeModal()" aria-label="Close time settings">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
+            </div>
+
+            <form id="time-settings-form" class="schedule-form" onsubmit="saveTimeSettings(event)">
+                <div class="time-inline-status">
+                    <span class="mono" id="modal-current-time">--</span>
+                    <span class="mode-badge" id="modal-ntp-badge">--</span>
+                </div>
+
+                <div class="form-field">
+                    <div class="form-label-row">
+                        <label for="time-timezone">Timezone</label>
+                        <input type="text" id="time-tz-filter" class="tz-search-input" placeholder="Filter..."
+                            oninput="filterTimezoneOptions(this.value)">
+                    </div>
+                    <select id="time-timezone" class="form-input"></select>
+                </div>
+
+                <div class="form-field">
+                    <label class="standby-msg-option" for="time-ntp-enabled">
+                        <input type="checkbox" id="time-ntp-enabled" onchange="onNtpToggleChange()">
+                        <span>Sync time automatically (NTP)</span>
+                    </label>
+                </div>
+
+                <div class="form-field" id="time-manual-field" style="display: none;">
+                    <label for="time-manual-input">Manual Date &amp; Time</label>
+                    <input type="text" id="time-manual-input" class="form-input mono" placeholder="YYYY-MM-DD HH:MM:SS">
+                </div>
+
+                <div class="modal-actions">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="closeTimeModal()">Cancel</button>
+                    <button type="submit" class="btn btn-primary btn-sm" id="save-time-btn">Save</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <!-- In-App Confirmation Dialog -->
     <div id="confirm-modal" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true"
         aria-labelledby="confirm-title">
@@ -412,7 +611,7 @@
     <!-- Toast Notifications -->
     <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-    <script src="{{ url_for('static', filename='js/script.js') }}?v={{ version }}-pkg14"></script>
+    <script src="{{ url_for('static', filename='js/script.js') }}?v={{ version }}-pkg21"></script>
 </body>
 
 </html>

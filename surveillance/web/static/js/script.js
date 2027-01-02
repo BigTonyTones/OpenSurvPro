@@ -7,6 +7,10 @@ let lastMonitorsSig = null;
 let lastNetSig = null;
 let lastTabsSig = null;
 let lastPillsSig = null;
+let lastScheduleSig = null;
+let currentScheduleState = null;
+let allTimezones = [];
+let currentTimeInfo = null;
 
 function setOnlineStatus(online) {
     const badge = document.getElementById('status-badge');
@@ -322,15 +326,47 @@ function updateUI(data) {
     const monRes = mon.resolution ? `${mon.resolution.width}×${mon.resolution.height}` : '';
     setElemText('active-monitor-meta', `${mon.monitor_id || `Monitor ${selectedMonitorIndex + 1}`}${monRes ? ` · ${monRes}` : ''}`);
 
+    const isDeactivated = Boolean(sm.is_deactivated);
+    const sched = data.schedule || null;
+    if (sched) {
+        currentScheduleState = sched;
+        renderSchedulePanel(sched);
+        const msgCb = document.getElementById('manual-standby-msg-toggle');
+        if (msgCb && typeof sched.show_standby_message === 'boolean') {
+            msgCb.checked = sched.show_standby_message;
+        }
+        const touchCb = document.getElementById('manual-touch-override-toggle');
+        if (touchCb && typeof sched.allow_touch_override === 'boolean') {
+            touchCb.checked = sched.allow_touch_override;
+        }
+        const timeoutEl = document.getElementById('manual-touch-timeout');
+        const timeoutRow = document.getElementById('manual-touch-timeout-row');
+        if (timeoutEl && typeof sched.touch_override_timeout === 'number' && document.activeElement !== timeoutEl) {
+            timeoutEl.value = String(sched.touch_override_timeout);
+        }
+        if (timeoutRow) {
+            timeoutRow.style.display = sched.allow_touch_override ? 'flex' : 'none';
+        }
+    }
+
+    if (data.time_info) {
+        updateTimeDisplay(data.time_info);
+    }
+
     // Display Playback Header & Progress
-    setElemText('screen-name', formatScreenName(activeScreen.name, sm.active_index));
+    setElemText('screen-name', isDeactivated ? 'Display Deactivated' : formatScreenName(activeScreen.name, sm.active_index));
 
     const modeBadge = document.getElementById('rotation-mode-badge');
-    const isSingleScreen = (sm.screens_count || 0) <= 1;
+    const effectiveCount = sm.effective_screens_count != null ? sm.effective_screens_count : (sm.screens_count || 0);
+    const isSingleScreen = effectiveCount <= 1;
     const isPaused = Boolean(sm.disable_autorotation);
     if (modeBadge) {
-        modeBadge.classList.remove('auto', 'paused');
-        if (isSingleScreen) {
+        modeBadge.classList.remove('auto', 'paused', 'standby');
+        if (isDeactivated) {
+            const reason = sched && sched.reason;
+            modeBadge.textContent = reason === 'scheduled_deactivate' ? 'Scheduled Off' : 'Standby';
+            modeBadge.classList.add('standby');
+        } else if (isSingleScreen) {
             modeBadge.textContent = 'Single Screen';
         } else if (isPaused) {
             modeBadge.textContent = 'Paused';
@@ -345,8 +381,14 @@ function updateUI(data) {
     const runTime = Number(activeScreen.run_time) || 0;
     const timingEl = document.getElementById('screen-duration');
     if (timingEl) {
-        if (isSingleScreen) {
-            timingEl.textContent = `Active for ${formatDurationShort(runTime)}`;
+        if (isDeactivated) {
+            const ruleName = sched && sched.active_rule ? ` · Rule: ${sched.active_rule.name}` : '';
+            timingEl.textContent = `Video output paused · streams stopped${ruleName}`;
+        } else if (sched && sched.reason === 'touch_override' && sched.override_remaining != null) {
+            timingEl.textContent = `Manual override · returning to off in ${sched.override_remaining}s`;
+        } else if (isSingleScreen) {
+            const ruleName = sched && sched.active_rule ? ` · Rule: ${sched.active_rule.name}` : '';
+            timingEl.textContent = `Active for ${formatDurationShort(runTime)}${ruleName}`;
         } else if (isPaused) {
             timingEl.textContent = duration > 0
                 ? `Rotation paused · ${runTime}s / ${duration}s`
@@ -361,7 +403,7 @@ function updateUI(data) {
     const progressWrap = document.getElementById('rotation-progress-wrap');
     const progressBar = document.getElementById('rotation-progress-bar');
     if (progressWrap && progressBar) {
-        if (!isSingleScreen && duration > 0) {
+        if (!isDeactivated && !isSingleScreen && duration > 0) {
             progressWrap.style.display = 'block';
             progressWrap.classList.toggle('paused', isPaused);
             const pct = Math.min(100, Math.max(0, (runTime / duration) * 100));
@@ -374,27 +416,37 @@ function updateUI(data) {
     const pauseBtn = document.getElementById('pause-btn');
     if (pauseBtn) {
         pauseBtn.textContent = isPaused ? 'Resume' : 'Pause';
-        pauseBtn.disabled = isSingleScreen;
+        pauseBtn.disabled = isDeactivated || isSingleScreen;
     }
 
     const nextBtn = document.getElementById('next-btn');
     if (nextBtn) {
-        nextBtn.disabled = isSingleScreen;
+        nextBtn.disabled = isDeactivated || isSingleScreen;
+    }
+
+    const standbyBtn = document.getElementById('standby-btn');
+    if (standbyBtn) {
+        const manualStandby = Boolean(sched && sched.manual_standby);
+        standbyBtn.textContent = manualStandby ? 'Reactivate' : 'Deactivate';
+        standbyBtn.className = manualStandby ? 'btn btn-primary' : 'btn btn-secondary';
     }
 
     // Direct screen jump chips
     const screenPills = document.getElementById('screen-pills');
     const screensCount = sm.screens_count || 0;
-    const pillsSig = `${screensCount}:${sm.active_index}`;
+    const allowedSet = Array.isArray(sm.allowed_screens) ? sm.allowed_screens : null;
+    const pillsSig = `${screensCount}:${sm.active_index}:${isDeactivated}:${JSON.stringify(allowedSet)}`;
     if (screenPills && pillsSig !== lastPillsSig) {
         lastPillsSig = pillsSig;
         if (screensCount > 1) {
             screenPills.style.display = 'flex';
             screenPills.replaceChildren();
             for (let i = 0; i < screensCount; i++) {
+                const isAllowed = !allowedSet || allowedSet.includes(i);
                 const chip = document.createElement('button');
-                chip.className = `screen-chip${i === sm.active_index ? ' active' : ''}`;
+                chip.className = `screen-chip${!isDeactivated && i === sm.active_index ? ' active' : ''}`;
                 chip.textContent = `Screen ${i + 1}`;
+                chip.disabled = isDeactivated || !isAllowed;
                 chip.onclick = () => selectScreen(i);
                 screenPills.appendChild(chip);
             }
@@ -1154,5 +1206,568 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 });
+
+// ===== Display Standby & Schedule Management =====
+
+const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+function formatDaysSummary(days) {
+    if (!Array.isArray(days) || days.length === 0) return 'No days';
+    const sorted = [...days].sort((a, b) => a - b);
+    if (sorted.length === 7) return 'Every day';
+    if (sorted.join(',') === '0,1,2,3,4') return 'Weekdays';
+    if (sorted.join(',') === '5,6') return 'Weekends';
+    return sorted.map(d => DAY_NAMES[d] || d).join(', ');
+}
+
+function formatTime12h(hhmm) {
+    if (!hhmm || typeof hhmm !== 'string') return hhmm || '';
+    const parts = hhmm.trim().split(':');
+    if (parts.length < 2) return hhmm;
+    const h = parseInt(parts[0], 10);
+    const m = parts[1];
+    if (Number.isNaN(h)) return hhmm;
+    const period = h >= 12 ? 'PM' : 'AM';
+    const h12 = h % 12 === 0 ? 12 : h % 12;
+    return `${h12}:${m} ${period}`;
+}
+
+function formatRuleActionSummary(rule) {
+    if (rule.action === 'deactivate') return 'Deactivate Display';
+    const screens = Array.isArray(rule.screens) ? rule.screens : [];
+    if (screens.length === 0) return 'All Screens';
+    return screens.map(s => `Screen ${s + 1}`).join(', ');
+}
+
+function renderSchedulePanel(sched) {
+    const sig = JSON.stringify(sched);
+    if (sig === lastScheduleSig) return;
+    lastScheduleSig = sig;
+
+    const meta = document.getElementById('schedule-status-meta');
+    const toggleBtn = document.getElementById('schedule-toggle-btn');
+    const listEl = document.getElementById('schedule-rules-list');
+
+    if (meta) {
+        if (sched.manual_standby) {
+            meta.textContent = 'Manual Standby Active';
+        } else if (!sched.enabled) {
+            meta.textContent = `Disabled · ${sched.rules_count || 0} rule(s)`;
+        } else if (sched.active_rule) {
+            meta.textContent = `Active: ${sched.active_rule.name}`;
+        } else {
+            meta.textContent = `Enabled · ${sched.server_time || ''}`;
+        }
+    }
+
+    if (toggleBtn) {
+        toggleBtn.textContent = sched.enabled ? 'Disable Schedule' : 'Enable Schedule';
+        toggleBtn.className = sched.enabled ? 'btn btn-secondary btn-sm' : 'btn btn-primary btn-sm';
+    }
+
+    if (!listEl) return;
+    const rules = Array.isArray(sched.rules) ? sched.rules : [];
+    listEl.replaceChildren();
+
+    if (rules.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-state';
+        empty.textContent = 'No schedule rules configured. Add a rule to switch screen setups or deactivate the display at specific times.';
+        listEl.appendChild(empty);
+        return;
+    }
+
+    const activeRuleId = sched.active_rule ? sched.active_rule.id : null;
+
+    rules.forEach(rule => {
+        const isActiveNow = Boolean(sched.enabled && !sched.manual_standby && activeRuleId === rule.id);
+        const row = document.createElement('div');
+        row.className = `schedule-row${rule.enabled ? '' : ' disabled'}`;
+
+        const main = document.createElement('div');
+        main.className = 'schedule-row-main';
+
+        const dot = document.createElement('span');
+        dot.className = `schedule-dot${isActiveNow ? ' active' : ''}${rule.action === 'deactivate' ? ' deactivate' : ''}`;
+
+        const info = document.createElement('div');
+        info.className = 'schedule-info';
+
+        const titleLine = document.createElement('div');
+        titleLine.className = 'schedule-title-line';
+
+        const nameEl = document.createElement('span');
+        nameEl.className = 'schedule-name';
+        nameEl.textContent = rule.name || 'Untitled Rule';
+        titleLine.appendChild(nameEl);
+
+        if (isActiveNow) {
+            const badge = document.createElement('span');
+            badge.className = `schedule-badge${rule.action === 'deactivate' ? ' deactivate' : ''}`;
+            badge.textContent = rule.action === 'deactivate' ? 'Standby Active' : 'Active Now';
+            titleLine.appendChild(badge);
+        }
+
+        const metaLine = document.createElement('div');
+        metaLine.className = 'schedule-meta mono';
+        const monText = rule.monitor_index != null ? ` · Mon ${rule.monitor_index + 1}` : '';
+        metaLine.textContent = `${formatTime12h(rule.start_time)}–${formatTime12h(rule.end_time)} · ${formatDaysSummary(rule.days)} · ${formatRuleActionSummary(rule)}${monText}`;
+
+        info.appendChild(titleLine);
+        info.appendChild(metaLine);
+        main.appendChild(dot);
+        main.appendChild(info);
+
+        const actions = document.createElement('div');
+        actions.className = 'schedule-row-actions';
+
+        const enableBtn = document.createElement('button');
+        enableBtn.className = 'btn btn-secondary btn-xs';
+        enableBtn.textContent = rule.enabled ? 'On' : 'Off';
+        enableBtn.onclick = () => toggleRuleEnabled(rule.id);
+
+        const editBtn = document.createElement('button');
+        editBtn.className = 'btn btn-secondary btn-xs';
+        editBtn.textContent = 'Edit';
+        editBtn.onclick = () => openScheduleModal(rule);
+
+        const delBtn = document.createElement('button');
+        delBtn.className = 'btn btn-danger-outline btn-xs';
+        delBtn.textContent = 'Delete';
+        delBtn.onclick = () => deleteScheduleRule(rule.id, rule.name);
+
+        actions.appendChild(enableBtn);
+        actions.appendChild(editBtn);
+        actions.appendChild(delBtn);
+
+        row.appendChild(main);
+        row.appendChild(actions);
+        listEl.appendChild(row);
+    });
+}
+
+async function toggleStandby() {
+    const manualStandby = Boolean(currentScheduleState && currentScheduleState.manual_standby);
+    const nextStandby = !manualStandby;
+    try {
+        const res = await postAction('/api/display/standby', { standby: nextStandby });
+        if (res.schedule) {
+            currentScheduleState = res.schedule;
+            lastScheduleSig = null;
+        }
+        showToast(nextStandby ? 'Display deactivated (standby).' : 'Display reactivated.', 'success');
+        fetchData();
+    } catch (e) {
+        showToast(`Failed to toggle standby: ${e.message}`, 'error');
+    }
+}
+
+async function toggleScheduleEnabled() {
+    const enabled = Boolean(currentScheduleState && currentScheduleState.enabled);
+    try {
+        const res = await postAction('/api/schedule/toggle', { enabled: !enabled });
+        if (res.schedule) {
+            currentScheduleState = res.schedule;
+            lastScheduleSig = null;
+        }
+        showToast(!enabled ? 'Schedule system enabled.' : 'Schedule system disabled.', 'success');
+        fetchData();
+    } catch (e) {
+        showToast(`Failed to toggle schedule: ${e.message}`, 'error');
+    }
+}
+
+async function persistScheduleRules(rules, autoEnable = false) {
+    const enabled = autoEnable ? true : Boolean(currentScheduleState && currentScheduleState.enabled);
+    const res = await postAction('/api/schedule', { enabled, rules });
+    if (res.schedule) {
+        currentScheduleState = res.schedule;
+        lastScheduleSig = null;
+    }
+    fetchData();
+}
+
+async function toggleRuleEnabled(ruleId) {
+    const rules = (currentScheduleState && currentScheduleState.rules) ? [...currentScheduleState.rules] : [];
+    const updated = rules.map(r => (r.id === ruleId ? { ...r, enabled: !r.enabled } : r));
+    try {
+        await persistScheduleRules(updated);
+    } catch (e) {
+        showToast(`Failed to update rule: ${e.message}`, 'error');
+    }
+}
+
+async function deleteScheduleRule(ruleId, ruleName) {
+    const ok = await confirmAction({
+        title: 'Delete Schedule Rule?',
+        message: `Remove "${ruleName || 'this rule'}" from the display schedule?`,
+        confirmLabel: 'Delete',
+        danger: true,
+    });
+    if (!ok) return;
+    const rules = (currentScheduleState && currentScheduleState.rules) ? currentScheduleState.rules : [];
+    const updated = rules.filter(r => r.id !== ruleId);
+    try {
+        await persistScheduleRules(updated);
+        showToast('Schedule rule deleted.', 'success');
+    } catch (e) {
+        showToast(`Failed to delete rule: ${e.message}`, 'error');
+    }
+}
+
+function setScheduleDays(days) {
+    const set = new Set(days);
+    document.querySelectorAll('#sched-days-pills input[data-day]').forEach(cb => {
+        cb.checked = set.has(Number(cb.dataset.day));
+    });
+}
+
+function onScheduleActionChange() {
+    const action = document.getElementById('sched-action').value;
+    const screensField = document.getElementById('sched-screens-field');
+    const standbyMsgField = document.getElementById('sched-standby-msg-field');
+    if (screensField) {
+        screensField.style.display = action === 'screens' ? 'flex' : 'none';
+    }
+    if (standbyMsgField) {
+        standbyMsgField.style.display = action === 'deactivate' ? 'flex' : 'none';
+    }
+}
+
+function renderScheduleScreenCheckboxes(selectedScreens = []) {
+    const grid = document.getElementById('sched-screens-grid');
+    if (!grid) return;
+    const monSel = document.getElementById('sched-monitor');
+    const monIdx = monSel && monSel.value !== '' ? Number(monSel.value) : 0;
+    const managers = (lastStatusData && Array.isArray(lastStatusData.screenmanagers)) ? lastStatusData.screenmanagers : [];
+    const sm = managers[monIdx] || managers[0];
+    const count = sm ? (sm.screens_count || 0) : 0;
+    const selectedSet = new Set(selectedScreens);
+
+    grid.replaceChildren();
+    if (count === 0) {
+        const span = document.createElement('span');
+        span.className = 'form-hint';
+        span.textContent = 'No screens detected.';
+        grid.appendChild(span);
+        return;
+    }
+
+    for (let i = 0; i < count; i++) {
+        const label = document.createElement('label');
+        label.className = 'sched-screen-opt';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.value = String(i);
+        cb.checked = selectedSet.has(i);
+        const text = document.createElement('span');
+        text.textContent = `Screen ${i + 1}`;
+        label.appendChild(cb);
+        label.appendChild(text);
+        grid.appendChild(label);
+    }
+}
+
+function openScheduleModal(rule = null) {
+    const modal = document.getElementById('schedule-modal');
+    if (!modal) return;
+
+    document.getElementById('schedule-modal-title').textContent = rule ? 'Edit Schedule Rule' : 'Add Schedule Rule';
+    document.getElementById('sched-rule-id').value = rule ? rule.id : '';
+    document.getElementById('sched-rule-name').value = rule ? rule.name : '';
+    document.getElementById('sched-start-time').value = rule ? rule.start_time : '08:00';
+    document.getElementById('sched-end-time').value = rule ? rule.end_time : '18:00';
+    setScheduleDays(rule ? rule.days : [0, 1, 2, 3, 4, 5, 6]);
+
+    const managers = (lastStatusData && Array.isArray(lastStatusData.screenmanagers)) ? lastStatusData.screenmanagers : [];
+    const monField = document.getElementById('sched-monitor-field');
+    const monSel = document.getElementById('sched-monitor');
+    if (monField && monSel) {
+        monSel.replaceChildren();
+        const allOpt = document.createElement('option');
+        allOpt.value = '';
+        allOpt.textContent = 'All Monitors';
+        monSel.appendChild(allOpt);
+        managers.forEach((m, idx) => {
+            const opt = document.createElement('option');
+            opt.value = String(idx);
+            opt.textContent = (m.monitor && m.monitor.monitor_id) ? m.monitor.monitor_id : `Monitor ${idx + 1}`;
+            monSel.appendChild(opt);
+        });
+        monSel.value = (rule && rule.monitor_index != null) ? String(rule.monitor_index) : '';
+        monField.style.display = managers.length > 1 ? 'flex' : 'none';
+    }
+
+    const actionEl = document.getElementById('sched-action');
+    if (actionEl) actionEl.value = rule ? rule.action : 'screens';
+    onScheduleActionChange();
+    const schedMsgCb = document.getElementById('sched-standby-msg');
+    if (schedMsgCb) {
+        schedMsgCb.checked = rule && typeof rule.show_standby_message === 'boolean'
+            ? rule.show_standby_message
+            : true;
+    }
+    const schedTouchCb = document.getElementById('sched-touch-override');
+    if (schedTouchCb) {
+        schedTouchCb.checked = rule && typeof rule.allow_touch_override === 'boolean'
+            ? rule.allow_touch_override
+            : false;
+    }
+    const schedTimeoutEl = document.getElementById('sched-touch-timeout');
+    if (schedTimeoutEl) {
+        schedTimeoutEl.value = rule && typeof rule.touch_override_timeout === 'number'
+            ? String(rule.touch_override_timeout)
+            : '60';
+    }
+    onSchedTouchOverrideChange();
+    renderScheduleScreenCheckboxes(rule ? (rule.screens || []) : []);
+
+    modal.style.display = 'flex';
+}
+
+function closeScheduleModal() {
+    const modal = document.getElementById('schedule-modal');
+    if (modal) modal.style.display = 'none';
+}
+
+async function saveScheduleRule(event) {
+    event.preventDefault();
+    const id = document.getElementById('sched-rule-id').value.trim();
+    const name = document.getElementById('sched-rule-name').value.trim() || 'Untitled Rule';
+    const startTime = document.getElementById('sched-start-time').value || '08:00';
+    const endTime = document.getElementById('sched-end-time').value || '18:00';
+    const days = Array.from(document.querySelectorAll('#sched-days-pills input[data-day]:checked'))
+        .map(cb => Number(cb.dataset.day));
+
+    if (days.length === 0) {
+        showToast('Select at least one day of the week.', 'error');
+        return;
+    }
+
+    const monVal = document.getElementById('sched-monitor').value;
+    const monitorIndex = monVal === '' ? null : Number(monVal);
+    const action = document.getElementById('sched-action').value;
+    const screens = action === 'screens'
+        ? Array.from(document.querySelectorAll('#sched-screens-grid input[type="checkbox"]:checked'))
+            .map(cb => Number(cb.value))
+        : [];
+
+    const existingRules = (currentScheduleState && Array.isArray(currentScheduleState.rules))
+        ? [...currentScheduleState.rules]
+        : [];
+
+    const newRule = {
+        id: id || undefined,
+        name,
+        enabled: true,
+        days,
+        start_time: startTime,
+        end_time: endTime,
+        monitor_index: monitorIndex,
+        action,
+        screens,
+        show_standby_message: action === 'deactivate'
+            ? Boolean(document.getElementById('sched-standby-msg')?.checked ?? true)
+            : false,
+        allow_touch_override: action === 'deactivate'
+            ? Boolean(document.getElementById('sched-touch-override')?.checked ?? false)
+            : false,
+        touch_override_timeout: action === 'deactivate'
+            ? Math.max(0, Number(document.getElementById('sched-touch-timeout')?.value ?? 60) || 0)
+            : 60,
+    };
+
+    let updatedRules;
+    const isNew = !id;
+    if (id) {
+        const old = existingRules.find(r => r.id === id);
+        if (old) newRule.enabled = old.enabled;
+        updatedRules = existingRules.map(r => (r.id === id ? newRule : r));
+    } else {
+        updatedRules = [...existingRules, newRule];
+    }
+
+    try {
+        // Auto-enable schedule when adding the first rule
+        const shouldAutoEnable = isNew && existingRules.length === 0;
+        await persistScheduleRules(updatedRules, shouldAutoEnable);
+        closeScheduleModal();
+        showToast(id ? 'Schedule rule updated.' : 'Schedule rule added.', 'success');
+    } catch (e) {
+        showToast(`Failed to save rule: ${e.message}`, 'error');
+    }
+}
+
+async function toggleManualStandbyMessage(enabled) {
+    try {
+        const res = await postAction('/api/display/standby', { show_standby_message: Boolean(enabled) });
+        if (res.schedule) {
+            currentScheduleState = res.schedule;
+            lastScheduleSig = null;
+        }
+        showToast(enabled ? 'Standby message enabled.' : 'Standby message hidden.', 'success');
+        fetchData();
+    } catch (e) {
+        showToast(`Failed to update standby message: ${e.message}`, 'error');
+    }
+}
+
+async function toggleManualTouchOverride(enabled) {
+    try {
+        const res = await postAction('/api/display/standby', { allow_touch_override: Boolean(enabled) });
+        if (res.schedule) {
+            currentScheduleState = res.schedule;
+            lastScheduleSig = null;
+        }
+        showToast(enabled ? 'Touchscreen override buttons enabled.' : 'Touchscreen override buttons disabled.', 'success');
+        fetchData();
+    } catch (e) {
+        showToast(`Failed to update touchscreen override: ${e.message}`, 'error');
+    }
+}
+
+function onSchedTouchOverrideChange() {
+    const cb = document.getElementById('sched-touch-override');
+    const row = document.getElementById('sched-touch-timeout-row');
+    if (row && cb) {
+        row.style.display = cb.checked ? 'flex' : 'none';
+    }
+}
+
+async function updateManualTouchTimeout(val) {
+    const seconds = Math.max(0, Math.min(86400, Number(val) || 0));
+    try {
+        const res = await postAction('/api/display/standby', { touch_override_timeout: seconds });
+        if (res.schedule) {
+            currentScheduleState = res.schedule;
+            lastScheduleSig = null;
+        }
+        showToast(seconds > 0 ? `Auto-return set to ${seconds}s.` : 'Auto-return disabled (stays on).', 'success');
+        fetchData();
+    } catch (e) {
+        showToast(`Failed to update timeout: ${e.message}`, 'error');
+    }
+}
+
+// ===== System Time, NTP & Timezone Management =====
+
+function updateTimeDisplay(ti) {
+    currentTimeInfo = ti;
+    const clockText = document.getElementById('topbar-clock-text');
+    if (clockText) {
+        const tzPart = ti.tz_abbr || ti.timezone || '';
+        clockText.textContent = `${ti.time || '--:--:--'}${tzPart ? ` ${tzPart}` : ''}`;
+    }
+    const sysTimeEl = document.getElementById('sys-time-display');
+    if (sysTimeEl) {
+        const ntpTag = ti.ntp_enabled === true ? 'NTP' : (ti.ntp_enabled === false ? 'Manual' : '');
+        sysTimeEl.textContent = `${ti.display || ti.time || '--'} · ${ti.timezone || 'Local'}${ntpTag ? ` (${ntpTag})` : ''}`;
+    }
+    const modalCur = document.getElementById('modal-current-time');
+    if (modalCur) {
+        modalCur.textContent = `${ti.date || ''} ${ti.time || ''}`.trim();
+    }
+    const ntpBadge = document.getElementById('modal-ntp-badge');
+    if (ntpBadge) {
+        ntpBadge.classList.remove('auto', 'paused');
+        if (ti.ntp_synchronized) {
+            ntpBadge.textContent = 'NTP Synced';
+            ntpBadge.classList.add('auto');
+        } else if (ti.ntp_enabled) {
+            ntpBadge.textContent = 'NTP Pending';
+        } else {
+            ntpBadge.textContent = 'Manual';
+            ntpBadge.classList.add('paused');
+        }
+    }
+}
+
+function filterTimezoneOptions(query = '') {
+    const select = document.getElementById('time-timezone');
+    if (!select) return;
+    const q = query.trim().toLowerCase();
+    const currentVal = select.value || (currentTimeInfo && currentTimeInfo.timezone) || '';
+    const filtered = q ? allTimezones.filter(tz => tz.toLowerCase().includes(q)) : allTimezones;
+
+    select.replaceChildren();
+    filtered.forEach(tz => {
+        const opt = document.createElement('option');
+        opt.value = tz;
+        opt.textContent = tz;
+        if (tz === currentVal) opt.selected = true;
+        select.appendChild(opt);
+    });
+}
+
+function onNtpToggleChange() {
+    const ntpCb = document.getElementById('time-ntp-enabled');
+    const manualField = document.getElementById('time-manual-field');
+    if (manualField && ntpCb) {
+        manualField.style.display = ntpCb.checked ? 'none' : 'flex';
+    }
+}
+
+async function openTimeModal() {
+    const modal = document.getElementById('time-modal');
+    if (!modal) return;
+    modal.style.display = 'flex';
+
+    try {
+        const res = await fetch('/api/time');
+        const data = await res.json();
+        if (data.timezones) {
+            allTimezones = data.timezones;
+        }
+        if (data.time_info) {
+            updateTimeDisplay(data.time_info);
+            const ntpCb = document.getElementById('time-ntp-enabled');
+            if (ntpCb) {
+                ntpCb.checked = data.time_info.ntp_enabled !== false;
+            }
+            const manualInput = document.getElementById('time-manual-input');
+            if (manualInput) {
+                manualInput.value = `${data.time_info.date || ''} ${data.time_info.time_24 || data.time_info.time || ''}`.trim();
+            }
+            onNtpToggleChange();
+        }
+        const filterEl = document.getElementById('time-tz-filter');
+        if (filterEl) filterEl.value = '';
+        filterTimezoneOptions('');
+    } catch (e) {
+        showToast(`Failed to load time settings: ${e.message}`, 'error');
+    }
+}
+
+function closeTimeModal() {
+    const modal = document.getElementById('time-modal');
+    if (modal) modal.style.display = 'none';
+}
+
+async function saveTimeSettings(event) {
+    event.preventDefault();
+    const saveBtn = document.getElementById('save-time-btn');
+    const tz = document.getElementById('time-timezone').value;
+    const ntpEnabled = document.getElementById('time-ntp-enabled').checked;
+    const manualTime = document.getElementById('time-manual-input').value.trim();
+
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+        const payload = { timezone: tz, ntp_enabled: ntpEnabled };
+        if (!ntpEnabled && manualTime) {
+            payload.manual_time = manualTime;
+        }
+        const res = await postAction('/api/time', payload);
+        if (res.time_info) {
+            updateTimeDisplay(res.time_info);
+        }
+        closeTimeModal();
+        showToast('Time and NTP settings updated.', 'success');
+        fetchData();
+    } catch (e) {
+        showToast(`Failed to update time settings: ${e.message}`, 'error');
+    } finally {
+        if (saveBtn) saveBtn.disabled = false;
+    }
+}
 
 

@@ -2,6 +2,7 @@
 # Tonys OpenSurv Pro
 # A modernization and fork of the original OpenSurv project (github.com/OpenSurv/OpenSurv)
 # Licensed under GNU GPL v2.0
+import datetime
 import hashlib
 import logging
 import os
@@ -24,6 +25,7 @@ from flask import Flask, jsonify, render_template, request
 from flask_cors import CORS
 from werkzeug.serving import make_server
 
+from core.ScheduleManager import ScheduleManager
 from core.ScreenManager import ScreenManager
 from core.util.config import BASE_DIR, cfg, get_local_version, resolve_logs_dir
 from core.util.setuplogging import setup_logging
@@ -47,6 +49,8 @@ CORS(app)
 
 screenmanagers = []
 monitors = []
+schedule_manager = ScheduleManager()
+_last_schedule_states = {}
 
 # Thread-safe command queue so all ScreenManager & Pygame actions run strictly on the main thread
 command_queue = queue.Queue()
@@ -56,6 +60,10 @@ _sysinfo_lock = threading.Lock()
 _gui_update_lock = threading.Lock()
 _sys_pkg_lock = threading.Lock()
 _sysinfo_cache = {"ts": 0.0, "data": {}}
+_time_meta_cache = {"ts": 0.0, "data": None, "timezones": None}
+_time_lock = threading.Lock()
+_TZ_NAME_RE = re.compile(r"^[A-Za-z0-9_+\-]+(?:/[A-Za-z0-9_+\-]+){0,3}$")
+_MANUAL_TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?$")
 _last_cpu_times_sample = None
 _last_cpu_percent = 0.0
 _gui_info_cache = None
@@ -442,6 +450,8 @@ def status():
             "gui_editor_installed": gui_info["installed"],
             "monitors": monitors,
             "screenmanagers": sm_status,
+            "schedule": schedule_manager.get_status(num_monitors=len(screenmanagers)),
+            "time_info": _get_time_info(),
             "system": get_system_info(),
         })
     except Exception as e:
@@ -961,6 +971,208 @@ def reload_config():
     return jsonify({"status": "success", "message": "Reloading configuration..."})
 
 
+@app.route("/api/schedule", methods=["GET", "POST"])
+def schedule_endpoint():
+    if request.method == "GET":
+        return jsonify({
+            "status": "success",
+            "schedule": schedule_manager.get_status(num_monitors=len(screenmanagers)),
+        })
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"status": "error", "message": "Invalid JSON payload"}), 400
+
+    try:
+        schedule_manager.update_config(
+            enabled=data.get("enabled"),
+            manual_standby=data.get("manual_standby"),
+            show_standby_message=data.get("show_standby_message"),
+            allow_touch_override=data.get("allow_touch_override"),
+            touch_override_timeout=data.get("touch_override_timeout"),
+            rules=data.get("rules"),
+        )
+        _enqueue_command("apply_schedule", {"force": True}, wait=True, timeout=3.0)
+        return jsonify({
+            "status": "success",
+            "schedule": schedule_manager.get_status(num_monitors=len(screenmanagers)),
+        })
+    except Exception as e:
+        logger.error(f"API: Failed to update schedule: {e}")
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@app.route("/api/schedule/toggle", methods=["POST"])
+def toggle_schedule():
+    data = request.get_json(silent=True) or {}
+    new_val = not schedule_manager.enabled if "enabled" not in data else bool(data.get("enabled"))
+    schedule_manager.set_enabled(new_val)
+    _enqueue_command("apply_schedule", {"force": True}, wait=True, timeout=3.0)
+    return jsonify({
+        "status": "success",
+        "schedule": schedule_manager.get_status(num_monitors=len(screenmanagers)),
+    })
+
+
+@app.route("/api/display/standby", methods=["POST"])
+def toggle_display_standby():
+    data = request.get_json(silent=True) or {}
+    new_standby = schedule_manager.manual_standby if "standby" not in data else bool(data.get("standby"))
+    if (
+        "standby" not in data
+        and "show_standby_message" not in data
+        and "allow_touch_override" not in data
+        and "touch_override_timeout" not in data
+    ):
+        new_standby = not schedule_manager.manual_standby
+    show_msg = data.get("show_standby_message")
+    allow_touch = data.get("allow_touch_override")
+    touch_timeout = data.get("touch_override_timeout")
+    schedule_manager.update_config(
+        manual_standby=new_standby,
+        show_standby_message=show_msg,
+        allow_touch_override=allow_touch,
+        touch_override_timeout=touch_timeout,
+    )
+    _enqueue_command("apply_schedule", {"force": True}, wait=True, timeout=3.0)
+    return jsonify({
+        "status": "success",
+        "schedule": schedule_manager.get_status(num_monitors=len(screenmanagers)),
+    })
+
+
+def _get_time_info(force_refresh=False):
+    now_dt = datetime.datetime.now().astimezone()
+    now_mono = time.monotonic()
+    with _time_lock:
+        cached = _time_meta_cache["data"]
+        if force_refresh or cached is None or (now_mono - _time_meta_cache["ts"]) >= 15.0:
+            tz_name = str(now_dt.tzinfo or "Local")
+            ntp_enabled = None
+            ntp_synced = None
+            try:
+                res = subprocess.run(
+                    ["timedatectl", "show", "--property=Timezone", "--property=NTP", "--property=NTPSynchronized"],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                )
+                if res.returncode == 0:
+                    props = {}
+                    for line in res.stdout.splitlines():
+                        if "=" in line:
+                            k, v = line.split("=", 1)
+                            props[k.strip()] = v.strip()
+                    if props.get("Timezone"):
+                        tz_name = props["Timezone"]
+                    if "NTP" in props:
+                        ntp_enabled = props["NTP"].lower() == "yes"
+                    if "NTPSynchronized" in props:
+                        ntp_synced = props["NTPSynchronized"].lower() == "yes"
+            except Exception:
+                pass
+
+            cached = {
+                "timezone": tz_name,
+                "ntp_enabled": ntp_enabled,
+                "ntp_synchronized": ntp_synced,
+            }
+            _time_meta_cache["data"] = cached
+            _time_meta_cache["ts"] = now_mono
+
+    return {
+        "time": now_dt.strftime("%I:%M:%S %p").lstrip("0"),
+        "time_24": now_dt.strftime("%H:%M:%S"),
+        "time_hm": now_dt.strftime("%I:%M %p").lstrip("0"),
+        "date": now_dt.strftime("%Y-%m-%d"),
+        "display": f"{now_dt.strftime('%a %b %d')}, {now_dt.strftime('%I:%M:%S %p').lstrip('0')}",
+        "tz_abbr": now_dt.tzname() or "",
+        "utc_offset": now_dt.strftime("%z"),
+        "timezone": cached["timezone"],
+        "ntp_enabled": cached["ntp_enabled"],
+        "ntp_synchronized": cached["ntp_synchronized"],
+    }
+
+
+def _list_timezones():
+    with _time_lock:
+        if _time_meta_cache["timezones"] is not None:
+            return _time_meta_cache["timezones"]
+
+    zones = []
+    try:
+        res = subprocess.run(
+            ["timedatectl", "list-timezones"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            zones = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+    except Exception:
+        pass
+
+    if not zones:
+        try:
+            import zoneinfo
+            zones = sorted(zoneinfo.available_timezones())
+        except Exception:
+            zones = ["UTC", "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles", "Europe/London"]
+
+    with _time_lock:
+        _time_meta_cache["timezones"] = zones
+    return zones
+
+
+@app.route("/api/time", methods=["GET", "POST"])
+def time_settings_endpoint():
+    if request.method == "GET":
+        return jsonify({
+            "status": "success",
+            "time_info": _get_time_info(force_refresh=True),
+            "timezones": _list_timezones(),
+        })
+
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"status": "error", "message": "Invalid JSON payload"}), 400
+
+    try:
+        if "timezone" in data and data["timezone"]:
+            tz = str(data["timezone"]).strip()
+            valid_zones = _list_timezones()
+            if not _TZ_NAME_RE.match(tz) or (valid_zones and tz not in valid_zones):
+                return jsonify({"status": "error", "message": f"Invalid timezone: {tz}"}), 400
+            res = subprocess.run(["sudo", "timedatectl", "set-timezone", tz], capture_output=True, text=True, timeout=5)
+            if res.returncode != 0:
+                return jsonify({"status": "error", "message": res.stderr.strip() or "Failed to set timezone"}), 500
+            if hasattr(time, "tzset"):
+                time.tzset()
+
+        if "ntp_enabled" in data and data["ntp_enabled"] is not None:
+            ntp_flag = "true" if bool(data["ntp_enabled"]) else "false"
+            res = subprocess.run(["sudo", "timedatectl", "set-ntp", ntp_flag], capture_output=True, text=True, timeout=5)
+            if res.returncode != 0:
+                return jsonify({"status": "error", "message": res.stderr.strip() or "Failed to update NTP setting"}), 500
+
+        if data.get("manual_time") and not bool(data.get("ntp_enabled", True)):
+            mtime = str(data["manual_time"]).strip()
+            if not _MANUAL_TIME_RE.match(mtime):
+                return jsonify({"status": "error", "message": "Manual time must be YYYY-MM-DD HH:MM[:SS]"}), 400
+            res = subprocess.run(["sudo", "timedatectl", "set-time", mtime], capture_output=True, text=True, timeout=5)
+            if res.returncode != 0:
+                return jsonify({"status": "error", "message": res.stderr.strip() or "Failed to set manual time"}), 500
+
+        _enqueue_command("apply_schedule", {"force": False}, wait=False)
+        return jsonify({
+            "status": "success",
+            "time_info": _get_time_info(force_refresh=True),
+        })
+    except Exception as e:
+        logger.error(f"API: Failed to update time/NTP settings: {e}")
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
 def run_web_server():
     global _http_server
     # Suppress per-request Werkzeug access log spam to protect Raspberry Pi SD cards and keep logs readable
@@ -998,6 +1210,29 @@ def _target_managers(monitor_index):
     return list(screenmanagers)
 
 
+def apply_schedule_state(force=False):
+    """Evaluate schedule rules and apply transitions to ScreenManagers on the main thread."""
+    for idx, sm in enumerate(screenmanagers):
+        desired = schedule_manager.evaluate_for_monitor(idx)
+        deactivated = bool(desired["deactivated"])
+        show_msg = bool(desired.get("show_standby_message", True))
+        allow_touch = bool(desired.get("allow_touch_override", False))
+        allowed = desired["allowed_screens"]
+        allowed_key = tuple(allowed) if allowed else None
+        state_key = (deactivated, show_msg if deactivated else False, allow_touch if deactivated else False, allowed_key)
+        prev_key = _last_schedule_states.get(idx)
+        if not force and prev_key == state_key:
+            continue
+        _last_schedule_states[idx] = state_key
+        if deactivated:
+            sm.set_allowed_screens(allowed)
+            sm.deactivate(show_message=show_msg, allow_touch_override=allow_touch)
+        else:
+            sm.set_allowed_screens(allowed)
+            if sm.is_deactivated:
+                sm.reactivate()
+
+
 def process_commands():
     """Execute queued API commands on the main thread (safe for Pygame & X11)."""
     while True:
@@ -1018,6 +1253,8 @@ def process_commands():
                 screen_idx = payload.get("screen_index", 0)
                 for sm in _target_managers(monitor_idx):
                     sm.force_show_screen(screen_idx)
+            elif action == "apply_schedule":
+                apply_schedule_state(force=bool(payload.get("force", False)))
             elif action == "restart":
                 logger.info("MAIN: Executing clean restart...")
                 _destroy_all_managers()
@@ -1051,6 +1288,18 @@ def handle_input(background_drawinstance):
 
     if event == "end_event":
         cleanup_and_exit()
+        return
+
+    if isinstance(event, tuple) and len(event) == 2 and event[0] == "standby_enable_screen":
+        screen_idx = event[1]
+        for idx, sm in enumerate(screenmanagers):
+            schedule_manager.set_touch_override(idx)
+            sm.set_allowed_screens(None)
+            if sm.is_deactivated:
+                sm.reactivate(initial_screen_index=screen_idx)
+            else:
+                sm.force_show_screen(screen_idx)
+            _last_schedule_states[idx] = (False, False, False, None)
         return
 
     for sm in screenmanagers:
@@ -1145,16 +1394,34 @@ if __name__ == "__main__":
     web_thread.start()
     logger.info("Web Dashboard started at http://0.0.0.0:5000")
 
-    # Bootstrap all monitors (active screen comes live first, then next screen is pre-cached)
-    for sm in screenmanagers:
-        sm.bootstrap()
+    # Bootstrap all monitors (respecting initial schedule / standby state)
+    for idx, sm in enumerate(screenmanagers):
+        desired = schedule_manager.evaluate_for_monitor(idx)
+        allowed = desired["allowed_screens"]
+        deactivated = bool(desired["deactivated"])
+        show_msg = bool(desired.get("show_standby_message", True))
+        allow_touch = bool(desired.get("allow_touch_override", False))
+        _last_schedule_states[idx] = (
+            deactivated,
+            show_msg if deactivated else False,
+            allow_touch if deactivated else False,
+            tuple(allowed) if allowed else None,
+        )
+        if allowed:
+            sm.allowed_screens = list(allowed)
+        if deactivated:
+            sm.deactivate(show_message=show_msg, allow_touch_override=allow_touch)
+        else:
+            sm.bootstrap()
 
     # Main Loop (monotonic timers + responsive 150ms tick for keyboard & web API commands)
     interval_check = max(1, int(cfg.get("advanced", {}).get("interval_check_status", 20)))
     watchdog_interval = 2.0
+    schedule_check_interval = 1.0
     focus_check_interval = 30.0
     last_health_check = time.monotonic()
     last_watchdog_check = time.monotonic()
+    last_schedule_check = time.monotonic()
     last_focus_check = time.monotonic()
 
     while not shutdown_event.is_set():
@@ -1166,14 +1433,19 @@ if __name__ == "__main__":
             if screenmanagers:
                 handle_input(screenmanagers[0].get_background_drawinstance())
 
-            # 3. Autorotation logic (no redundant update_active_screen right after rotate_next)
+            # 3. Evaluate schedule rules (every 1s)
+            now = time.monotonic()
+            if now - last_schedule_check >= schedule_check_interval:
+                last_schedule_check = now
+                apply_schedule_state(force=False)
+
+            # 4. Autorotation logic (no redundant update_active_screen right after rotate_next)
             for sm in screenmanagers:
-                if not sm.get_disable_autorotation():
+                if not sm.is_deactivated and not sm.get_disable_autorotation():
                     if sm.get_active_screen_run_time() >= sm.get_active_screen_duration():
                         sm.rotate_next()
 
-            # 4. Fast in-memory process watchdog (every 2s, zero network overhead)
-            now = time.monotonic()
+            # 5. Fast in-memory process watchdog (every 2s, zero network overhead)
             if now - last_watchdog_check >= watchdog_interval:
                 last_watchdog_check = now
                 for sm in screenmanagers:

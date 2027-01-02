@@ -62,7 +62,7 @@ EOF
 
 BASEPATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VERSION_NUM="$(cat "$BASEPATH/version.txt" 2>/dev/null | tr -d '[:space:]')"
-VERSION_NUM="${VERSION_NUM:-3.1}"
+VERSION_NUM="${VERSION_NUM:-3.2}"
 fullversion_for_installer="Tonys OpenSurv Pro v${VERSION_NUM}"
 AUTO_INSTALL=false
 KILL_SERVER=true
